@@ -22,16 +22,30 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Qt for Android (+ desktop host tools)
-        uses: jurplel/install-qt-action@v4
+      - uses: actions/setup-python@v5
         with:
-          version: ${{ env.QT_VERSION }}
-          host: linux
-          target: android
-          arch: android_arm64_v8a
-          modules: 'qtsensors qtmultimedia'
-          autodesktop: true
-          cache: true
+          python-version: '3.12'
+
+      - name: Cache Qt
+        id: qtcache
+        uses: actions/cache@v4
+        with:
+          path: ~/Qt
+          key: qt-${{ env.QT_VERSION }}-android-arm64-sensors-multimedia
+
+      # Qt 6.7+ publishes the Android packages under host "all_os"; the Android
+      # qmake also needs the desktop Qt of the same version as its host tools.
+      - name: Qt for Android (+ desktop host tools)
+        if: steps.qtcache.outputs.cache-hit != 'true'
+        run: |
+          pip install aqtinstall
+          aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64 -O "$HOME/Qt"
+          aqt install-qt all_os android "$QT_VERSION" android_arm64_v8a -m qtsensors qtmultimedia -O "$HOME/Qt"
+
+      - name: Qt paths
+        run: |
+          echo "QT_ROOT_DIR=$HOME/Qt/$QT_VERSION/android_arm64_v8a" >> "$GITHUB_ENV"
+          ls "$HOME/Qt/$QT_VERSION"
 
       - name: Android NDK and platform
         run: |
