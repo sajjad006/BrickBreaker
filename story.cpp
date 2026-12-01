@@ -25,7 +25,7 @@ const Level LEVEL_LIST[LEVELS] = {
         "..11111111..",
         "............",
         "............" },
-      70.0, 40.0, 26, 0, false,
+      105.0, 40.0, 26, 0, false,
       { { NARRATOR, "LONG AGO THE PRISM HEART FILLED THE KINGDOM OF LUMINA WITH LIGHT. "
                     "ITS GLOW KEPT THE FIELDS GREEN AND THE NIGHTS SAFE." },
         { NARRATOR, "THEN MORVAX THE SHADOW WEAVER SHATTERED IT, AND LOCKED THE LIGHT AWAY "
@@ -43,7 +43,7 @@ const Level LEVEL_LIST[LEVELS] = {
         "..11111111..",
         "..12222221..",
         "............" },
-      74.0, 38.0, 25, 0, false,
+      110.0, 38.0, 25, 0, false,
       { { PIP, "HI! I'M PIP, A LITTLE SPARK YOU FREED BACK THERE. "
                "I'LL TAG ALONG - THIS MEADOW IS FULL OF TRAPPED LIGHT!" },
         { PIP, "ORANGE BRICKS ARE TOUGHER. YOU HAVE TO HIT THEM TWICE." } },
@@ -58,7 +58,7 @@ const Level LEVEL_LIST[LEVELS] = {
         ".2111111112.",
         "..21111112..",
         "...222222..." },
-      78.0, 36.0, 24, 15, false,
+      115.0, 36.0, 24, 15, false,
       { { MORVAX, "WHO DARES TOUCH MY WALLS? A CHILD WITH A PADDLE? HOW AMUSING." },
         { PIP,    "SEE THE RED CAPSULES WITH A SKULL? THOSE ARE HIS CURSES. "
                   "DODGE THEM - DON'T CATCH THEM!" } },
@@ -73,7 +73,7 @@ const Level LEVEL_LIST[LEVELS] = {
         "222222222222",
         "22B222222B22",
         "............" },
-      82.0, 36.0, 22, 20, false,
+      120.0, 36.0, 22, 20, false,
       { { ELDER, "CAREFUL! THE DARK BRICKS WITH A FUSE ARE FIRE-POWDER. "
                  "ONE HIT AND THEY BLOW UP EVERYTHING AROUND THEM." },
         { PIP,   "SO... WE WANT TO HIT THEM. A LOT. RIGHT?" } },
@@ -88,7 +88,7 @@ const Level LEVEL_LIST[LEVELS] = {
         ".2222222222.",
         "..22222222..",
         "............" },
-      86.0, 36.0, 22, 20, false,
+      125.0, 36.0, 22, 20, false,
       { { PIP,   "I CAN FEEL IT... THE FIRST PRISM SHARD IS BEHIND THIS GATE!" },
         { ELDER, "THE GRAY STONES CANNOT BE BROKEN. USE THEM TO BOUNCE YOUR ORB." } },
       { { NARRATOR, "THE GATE CRUMBLES. A WARM GOLDEN LIGHT RISES INTO THE SKY: "
@@ -108,7 +108,7 @@ const Level LEVEL_LIST[LEVELS] = {
         ".3.3.3.3.3.3",
         "............",
         "............" },
-      90.0, 34.0, 20, 25, false,
+      130.0, 34.0, 20, 25, false,
       { { NARRATOR, "BENEATH THE MOUNTAINS THE CRYSTAL CAVERNS GLITTER, COLD AND SILENT." },
         { MORVAX,   "YOU FOUND ONE SHARD. HOW BRAVE. YOU WILL NEVER LEAVE MY CAVERNS." } },
       {} },
@@ -122,7 +122,7 @@ const Level LEVEL_LIST[LEVELS] = {
         "....G22G....",
         "....GGGG....",
         "111111111111" },
-      94.0, 34.0, 20, 25, false,
+      135.0, 34.0, 20, 25, false,
       { { PIP, "WHOA, THESE PALE BRICKS FLICKER IN AND OUT! YOUR ORB "
                "PASSES RIGHT THROUGH THEM WHILE THEY ARE FADED." },
         { PIP, "WAIT UNTIL THEY ARE SOLID, THEN STRIKE!" } },
@@ -137,7 +137,7 @@ const Level LEVEL_LIST[LEVELS] = {
         "..2.2..2.2..",
         "..1.1..1.1..",
         "............" },
-      98.0, 34.0, 19, 30, false,
+      140.0, 34.0, 19, 30, false,
       { { ELDER, "MORVAX'S CURSES GROW STRONGER DOWN HERE. SOME EVEN BRING DARKNESS. "
                  "WATCH EVERY FALLING CAPSULE." } },
       {} },
@@ -151,7 +151,7 @@ const Level LEVEL_LIST[LEVELS] = {
         "222222222222",
         "2#2#2..2#2#2",
         "............" },
-      102.0, 34.0, 19, 30, false,
+      145.0, 34.0, 19, 30, false,
       { { PIP, "THE WALLS ARE GETTING THICKER. IF YOU SEE A FIREBALL, GRAB IT - "
                "IT BURNS RIGHT THROUGH BRICKS!" } },
       {} },
@@ -165,7 +165,7 @@ const Level LEVEL_LIST[LEVELS] = {
         "333222222333",
         "#2222222222#",
         "............" },
-      106.0, 34.0, 18, 30, false,
+      150.0, 34.0, 18, 30, false,
       { { PIP,   "THE MOON SHARD IS SINGING... CAN YOU HEAR IT? IT'S RIGHT HERE!" },
         { ELDER, "A HEART IS SEALED IN THE CORNER. ONLY A SHOT FROM ABOVE CAN REACH IT." } },
       { { NARRATOR, "SILVER LIGHT FLOODS THE CAVERNS. THE MOON SHARD IS FREE!" },
@@ -185,7 +185,7 @@ const Level LEVEL_LIST[LEVELS] = {
         "....1111....",
         "............",
         "............" },
-      110.0, 32.0, 17, 35, false,
+      155.0, 32.0, 17, 35, false,
       { { NARRATOR, "A BLACK TOWER PIERCES THE STORM CLOUDS. EVERY FLOOR IS GUARDED "
                     "BY WALLS OF OBSIDIAN." },
         { PIP,      "PURPLE BRICKS TAKE FOUR HITS. DEEP BREATHS, WARDEN." } },
@@ -200,7 +200,7 @@ const Level LEVEL_LIST[LEVELS] = {
         "1B11111111B1",
         "111111111111",
         "............" },
-      114.0, 32.0, 17, 35, false,
+      160.0, 32.0, 17, 35, false,
       { { MORVAX, "TURN BACK. THE DARK IS PATIENT, AND YOUR LIGHT IS SO VERY SMALL." },
         { PIP,    "THE ONLY WAY UP IS THROUGH THOSE NARROW GAPS. AIM CAREFULLY!" } },
       {} },
@@ -214,7 +214,7 @@ const Level LEVEL_LIST[LEVELS] = {
         "222222222222",
         "#..#.##.#..#",
         "............" },
-      118.0, 32.0, 16, 40, false,
+      165.0, 32.0, 16, 40, false,
       { { ELDER, "DO NOT LISTEN TO HIM, WARDEN. EVERY SPARK OF LIGHT YOU FREED "
                  "STANDS BEHIND YOU NOW." } },
       {} },
@@ -228,7 +228,7 @@ const Level LEVEL_LIST[LEVELS] = {
         "1#1#1..1#1#1",
         "111111111111",
         "............" },
-      122.0, 32.0, 16, 40, false,
+      170.0, 32.0, 16, 40, false,
       { { PIP, "THE LAST GATE BEFORE THE TOP... I'M SCARED. BUT I'M RIGHT HERE WITH YOU." } },
       {} },
 
@@ -241,7 +241,7 @@ const Level LEVEL_LIST[LEVELS] = {
         "............",
         "............",
         "............" },
-      104.0, 34.0, 20, 25, true,
+      145.0, 34.0, 20, 25, true,
       { { NARRATOR, "THE FINAL QUEST. AT THE TOP OF THE SPIRE, WRAPPED IN A STORM OF "
                     "SHADOW, MORVAX HOLDS THE STAR SHARD." },
         { MORVAX,   "SO, THE LITTLE WARDEN ARRIVES AT LAST. LET US SEE HOW YOUR LIGHT "

@@ -35,6 +35,7 @@ protected:
     void mouseMoveEvent(QMouseEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private slots:
     void tick();
@@ -259,14 +260,15 @@ private:
 
     // ---- helpers ----
     QColor brickColor(int r, int c) const;
-    int    viewScale() const;
-    int    viewOffsetX() const;
-    int    viewOffsetY() const;
+    double viewScale() const;
+    double viewOffsetX() const;
+    double viewOffsetY() const;
     double toLogicalX(double widgetX) const;
     double toLogicalY(double widgetY) const;
 
     // ---- drawing (all into the small pixel canvas) ----
     void renderFrame();
+    void renderUiScreen(QPainter &p);
     void drawHud(QPainter &p);
     void drawParticles(QPainter &p);
     void renderMenuScreen(QPainter &p);

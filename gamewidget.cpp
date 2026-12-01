@@ -6,6 +6,7 @@
 #include <QMouseEvent>
 #include <QFocusEvent>
 #include <QPaintEvent>
+#include <QResizeEvent>
 #include <QSettings>
 #include <QDate>
 #ifdef Q_OS_ANDROID
@@ -29,12 +30,19 @@ namespace {
 //   tile col  0/25  : solid side walls
 //   tile rows 5-12  : bricks (each brick is 2 tiles wide, 1 tile high)
 //   tile row  28    : paddle
+//
+// On Android the canvas grows taller to match the phone's shape (the width
+// stays 208), so the game fills the whole screen: see setCanvasHeight().
+// The play field simply gets longer; the menu-type screens are designed for
+// 240 pixels (UI_H) and are drawn centred in the taller canvas.
 // ---------------------------------------------------------------------------
 const int TILE   = 8;
 const int GRID_W = 26;
 const int GRID_H = 30;
 const int W      = GRID_W * TILE;     // 208
-const int H      = GRID_H * TILE;     // 240
+const int UI_H   = GRID_H * TILE;     // 240: height the menu screens are designed for
+const int MAX_H  = 480;               // tallest canvas (a 9:20.8 phone)
+int       H      = UI_H;              // canvas height, set by setCanvasHeight()
 const int HUD_H  = 2 * TILE;          // 16
 const int LEFT   = TILE;              // inner edge of the left wall   (8)
 const int RIGHT  = W - TILE;          // inner edge of the right wall  (200)
@@ -45,11 +53,11 @@ const int BRICK_H  = 8;
 const int BRICK_X0 = LEFT;
 const int BRICK_Y0 = 5 * TILE;        // 40
 
-const double PADDLE_Y        = 224.0;
+double       PADDLE_Y        = 224.0;     // H - 16, moves with the canvas height
 const double PADDLE_H        = 5.0;
 const double PADDLE_W_BASE   = 32.0;
 const double PADDLE_W_WIDE   = 48.0;
-const double PADDLE_SPEED    = 170.0;
+const double PADDLE_SPEED    = 230.0;
 const double BALL_R          = 2.0;   // ball is a 4 x 4 square of pixels
 
 const int NUM_LEVELS = 6;                 // arcade levels (the story levels live in story.cpp)
@@ -59,7 +67,7 @@ const int MAX_LIVES  = 5;
 // Set to false for release, so levels open one by one as they are cleared.
 const bool DEV_UNLOCK_ALL = true;
 
-const double BARRIER_Y   = 234.0;         // the barrier power-up: a line under the paddle
+double       BARRIER_Y   = 234.0;         // the barrier power-up: a line under the paddle (H - 6)
 const int    MAX_BARRIER = 3;
 const int    BOSS_W      = 32;
 const int    BOSS_H      = 16;
@@ -73,11 +81,13 @@ const bool TOUCH_UI = true;
 #else
 const bool TOUCH_UI = false;
 #endif
-const double TILT_SMOOTH    = 0.8;        // low-pass filter: share of the old value kept
-const double TILT_DEAD      = 0.6;        // m/s^2 of tilt ignored, so a level phone keeps still
-const double TILT_GAIN      = 55.0;       // paddle speed (px/s) per m/s^2 of tilt
-const double TILT_MAX_SPEED = 260.0;
-const double FLICK_RATE     = 300.0;      // a twist faster than this (degrees/s) acts like SPACE
+// Doodle-Jump style: the paddle speed follows the tilt at once and strongly
+const double SENSOR_RATE    = 100.0;      // readings per second (Android's default is far lower)
+const double TILT_SMOOTH    = 0.5;        // low-pass filter: share of the old value kept
+const double TILT_DEAD      = 0.25;       // m/s^2 of tilt ignored, so a level phone keeps still
+const double TILT_GAIN      = 170.0;      // paddle speed (px/s) per m/s^2 of tilt
+const double TILT_MAX_SPEED = 700.0;
+const double FLICK_RATE     = 250.0;      // a twist faster than this (degrees/s) acts like SPACE
 const double FLICK_COOLDOWN = 0.4;
 
 // Level layouts, 12 characters per row:
@@ -176,7 +186,10 @@ double mouseYOf(QMouseEvent *e)
 }
 
 int brickLeft(int c) { return BRICK_X0 + c * BRICK_W; }
-int brickTop(int r)  { return BRICK_Y0 + r * BRICK_H; }
+// on a taller canvas the wall moves down by a quarter of the extra height
+// (in whole tiles), so the extra room is shared above and below the bricks
+int fieldShift()     { return (H - UI_H) / 4 / TILE * TILE; }
+int brickTop(int r)  { return BRICK_Y0 + fieldShift() + r * BRICK_H; }
 
 // ---------------------------------------------------------------------------
 // Colors
@@ -367,9 +380,23 @@ void drawWallTile(QPainter &p, int x, int y)
 
 // Dark checker pattern over the playfield (looks pixelated, unlike a fade).
 // The HUD strip is left alone so score and lives stay readable.
+// (always the whole canvas, even while the overlay text is shifted down)
 void dimScreen(QPainter &p)
 {
+    p.save();
+    p.resetTransform();
     p.fillRect(0, HUD_H, W, H - HUD_H, QBrush(QColor(0, 0, 0), Qt::Dense3Pattern));
+    p.restore();
+}
+
+// how far the 240-pixel screens are moved down to sit in the middle of the canvas
+int uiOffsetY() { return (H - UI_H) / 2; }
+
+void setCanvasHeight(int h)
+{
+    H = h;
+    PADDLE_Y = H - 16.0;
+    BARRIER_Y = H - 6.0;
 }
 
 void drawOverlay(QPainter &p, const QString &title, const QString &l1,
@@ -392,7 +419,7 @@ const int    MENU_STEP     = 15;
 const int    DECOR_Y       = 64;                       // decorative bricks under the logo
 const int    DECOR_ROWS    = 3;
 const int    DECOR_BOTTOM  = DECOR_Y + DECOR_ROWS * BRICK_H;   // 88
-const double DEMO_PADDLE_Y = 230.0;
+const double DEMO_PADDLE_Y = 230.0;                     // (menu screens are UI_H tall)
 
 // letters offered in the initials entry
 const char NAME_CHARS[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
@@ -430,13 +457,13 @@ void drawTrophy(QPainter &p, int x, int y)
 void drawPlayfieldFrame(QPainter &p)
 {
     p.fillRect(0, 0, W, H, QColor(14, 16, 34));
-    for (int ty = 3; ty < GRID_H; ++ty)
+    for (int ty = 3; ty * TILE < H; ++ty)
         for (int tx = 1; tx < GRID_W - 1; ++tx)
             p.fillRect(tx * TILE, ty * TILE, 1, 1, QColor(34, 38, 68));
 
     for (int tx = 0; tx < GRID_W; ++tx)
         drawWallTile(p, tx * TILE, HUD_H);
-    for (int ty = 3; ty < GRID_H; ++ty) {
+    for (int ty = 3; ty * TILE < H; ++ty) {
         drawWallTile(p, 0, ty * TILE);
         drawWallTile(p, (GRID_W - 1) * TILE, ty * TILE);
     }
@@ -755,8 +782,9 @@ int wrapText(const QString &text, int maxChars, QString out[], int maxLines)
 const int MAP_STEP    = 34;                  // vertical distance between two levels
 const int CHAPTER_GAP = 20;                  // extra space where a new chapter starts
 const int MAP_VIEW_Y  = HUD_H;               // viewport on screen
-const int MAP_VIEW_H  = 184;
-const int MAP_PANEL_Y = MAP_VIEW_Y + MAP_VIEW_H;   // info panel below the map
+const int MAP_PANEL_H = 40;                  // info panel below the map
+int mapViewH()  { return H - MAP_VIEW_Y - MAP_PANEL_H; }
+int mapPanelY() { return H - MAP_PANEL_H; }
 const int MAP_H       = 40 + (Story::LEVELS - 1) * MAP_STEP
                         + (Story::CHAPTERS - 1) * CHAPTER_GAP + 72;
 
@@ -793,7 +821,7 @@ double mapPathX(double wy)
 
 double mapCamTarget(int sel)
 {
-    return clampd(mapNodeY(sel) - MAP_VIEW_H * 0.55, 0.0, double(MAP_H - MAP_VIEW_H));
+    return clampd(mapNodeY(sel) - mapViewH() * 0.55, 0.0, double(MAP_H - mapViewH()));
 }
 
 } // namespace
@@ -838,8 +866,11 @@ GameWidget::GameWidget(QWidget *parent)
 
 #ifdef Q_OS_ANDROID
     accel = new QAccelerometer(this);
+    accel->setDataRate(int(SENSOR_RATE));
+    accel->setSkipDuplicates(false);
     accel->start();
     gyro = new QGyroscope(this);
+    gyro->setDataRate(int(SENSOR_RATE));
     gyro->start();
 #endif
 
@@ -918,7 +949,7 @@ void GameWidget::loadLevel(int lvl)
     boss.active = storyMode && Story::level(lvl).boss;
     boss.dying = false;
     boss.x = W / 2.0 - BOSS_W / 2.0;
-    boss.y = BOSS_Y;
+    boss.y = BOSS_Y + fieldShift();
     boss.vx = 28.0;
     boss.hp = boss.maxHp = BOSS_HP;
     boss.phase = 0;
@@ -1342,7 +1373,7 @@ void GameWidget::updateMenuDemo(double dt)
         if (std::fabs(mvx) < 28.0) mvx = (mvx < 0.0 ? -28.0 : 28.0);
         if (std::fabs(mvx) > 75.0) mvx = (mvx < 0.0 ? -75.0 : 75.0);
     }
-    if (mby > H) {                                    // safety net
+    if (mby > UI_H) {                                 // safety net
         mby = DEMO_PADDLE_Y - 20.0;
         mvy = -std::fabs(mvy);
     }
@@ -1382,7 +1413,7 @@ void GameWidget::tick()
     if (state == Scene) {                             // typewriter text
         const int before = int(sceneChars);
         const int len = scenePageLength();
-        sceneChars = std::fmin(double(len), sceneChars + dt * 45.0);
+        sceneChars = std::fmin(double(len), sceneChars + dt * 70.0);
         if (int(sceneChars) / 3 != before / 3 && int(sceneChars) < len)
             sound.play(SoundManager::SFX_TYPE);
     }
@@ -1399,7 +1430,7 @@ void GameWidget::tick()
     if (state == LevelClear && storyMode) {           // the stars pop in one by one
         clearTimer += dt;
         while (starsShown < starsEarned && clearTimer >= 0.5 + starsShown * 0.4) {
-            spawnParticles(W / 2 - 24 + starsShown * 24, 92, QColor(255, 215, 60), 16);
+            spawnParticles(W / 2 - 24 + starsShown * 24, 92 + uiOffsetY(), QColor(255, 215, 60), 16);
             ++starsShown;
             sound.play(SoundManager::SFX_STAR);
         }
@@ -1464,11 +1495,13 @@ void GameWidget::tick()
 double GameWidget::currentSpeed() const
 {
     // story levels set their own speed; arcade speeds up level by level
-    const double base = storyMode ? Story::level(level).speed : 92.0 + (level - 1) * 8.0;
-    const double cap  = storyMode ? base * 0.25 : 35.0;
-    double boost = bricksBroken * 0.5;
+    const double base = storyMode ? Story::level(level).speed : 120.0 + (level - 1) * 10.0;
+    const double cap  = storyMode ? base * 0.35 : 50.0;
+    double boost = bricksBroken * 0.8;
     if (boost > cap) boost = cap;
     double sp = base + boost;                         // pixels per second
+    // a taller (phone) canvas means a longer trip, so the ball is faster there
+    sp *= 1.0 + 0.5 * (H - UI_H) / double(UI_H);
     if (slowTimer > 0.0) sp *= 0.7;
     if (fastTimer > 0.0) sp *= 1.35;
     return sp;
@@ -2104,7 +2137,7 @@ void GameWidget::updatePowerUps(double dt)
     for (int i = 0; i < MAX_POWERUPS; ++i) {
         PowerUp &pu = powerups[i];
         if (!pu.active) continue;
-        pu.y += 45.0 * dt;
+        pu.y += 70.0 * dt;
 
         if (pu.y > H + 10) {
             pu.active = false;
@@ -2216,26 +2249,45 @@ QColor GameWidget::brickColor(int r, int c) const
     return rowColor(r);
 }
 
-// Whole-number zoom only, so every canvas pixel becomes a crisp square block
-int GameWidget::viewScale() const
+// Desktop: whole-number zoom only, so every canvas pixel becomes a crisp
+// square block. Android: the canvas is stretched to the exact screen width
+// (at 5x or more the uneven pixels cannot be seen), so there are no borders.
+double GameWidget::viewScale() const
 {
-    const int sx = width() / W;
-    const int sy = height() / H;
-    const int s = sx < sy ? sx : sy;
-    return s < 1 ? 1 : s;
+    const double sx = double(width()) / W;
+    const double sy = double(height()) / H;
+    const double s = sx < sy ? sx : sy;
+    if (TOUCH_UI) return s;
+    const double whole = std::floor(s);
+    return whole < 1.0 ? 1.0 : whole;
 }
 
-int GameWidget::viewOffsetX() const { return (width()  - W * viewScale()) / 2; }
-int GameWidget::viewOffsetY() const { return (height() - H * viewScale()) / 2; }
+double GameWidget::viewOffsetX() const { return (width()  - W * viewScale()) / 2.0; }
+double GameWidget::viewOffsetY() const { return (height() - H * viewScale()) / 2.0; }
 
 double GameWidget::toLogicalX(double widgetX) const
 {
-    return (widgetX - viewOffsetX()) / double(viewScale());
+    return (widgetX - viewOffsetX()) / viewScale();
 }
 
 double GameWidget::toLogicalY(double widgetY) const
 {
-    return (widgetY - viewOffsetY()) / double(viewScale());
+    return (widgetY - viewOffsetY()) / viewScale();
+}
+
+// Android: make the canvas as tall as the phone's shape allows
+void GameWidget::resizeEvent(QResizeEvent *e)
+{
+    QWidget::resizeEvent(e);
+    if (!TOUCH_UI || width() <= 0) return;
+    // a multiple of 16 keeps the centred menu screens on the 8-pixel tile grid
+    int h = int(double(height()) * W / width()) / (2 * TILE) * (2 * TILE);
+    if (h < UI_H)  h = UI_H;
+    if (h > MAX_H) h = MAX_H;
+    if (h == H) return;
+    setCanvasHeight(h);
+    frame = QImage(W, H, QImage::Format_RGB32);
+    if (state == Ready) resetBallOnPaddle();
 }
 
 // ---------------------------------------------------------------------------
@@ -2367,10 +2419,11 @@ void GameWidget::updateSensors(double dt)
     }
 
     if (gyro && gyro->reading() && flickCooldown <= 0.0) {
+        // steering turns the phone about its long (y) axis, so a twist is
+        // read only from the other two axes: steering never fires by mistake
         const double wx = gyro->reading()->x();       // degrees per second
-        const double wy = gyro->reading()->y();
         const double wz = gyro->reading()->z();
-        if (std::sqrt(wx * wx + wy * wy + wz * wz) > FLICK_RATE) {
+        if (std::fabs(wx) > FLICK_RATE || std::fabs(wz) > FLICK_RATE) {
             flickCooldown = FLICK_COOLDOWN;
             primaryAction();
         }
@@ -2594,7 +2647,7 @@ void GameWidget::mouseMoveEvent(QMouseEvent *e)
     const double lx = toLogicalX(mouseXOf(e));
 
     if (state == Menu) {                               // hover highlights a menu item
-        const int it = menuItemAt(lx, toLogicalY(mouseYOf(e)));
+        const int it = menuItemAt(lx, toLogicalY(mouseYOf(e)) - uiOffsetY());
         if (it >= 0 && it != menuSel) {
             menuSel = it;
             sound.play(SoundManager::SFX_WALL);
@@ -2610,7 +2663,7 @@ void GameWidget::mouseMoveEvent(QMouseEvent *e)
 void GameWidget::mousePressEvent(QMouseEvent *e)
 {
     if (state == Menu) {
-        const int it = menuItemAt(toLogicalX(mouseXOf(e)), toLogicalY(mouseYOf(e)));
+        const int it = menuItemAt(toLogicalX(mouseXOf(e)), toLogicalY(mouseYOf(e)) - uiOffsetY());
         if (it >= 0) {
             menuSel = it;
             activateMenu(it);
@@ -2618,7 +2671,7 @@ void GameWidget::mousePressEvent(QMouseEvent *e)
         return;
     }
     if (state == EnterName) {                          // initials: keyboard, or tap the letters
-        handleNameTap(toLogicalX(mouseXOf(e)), toLogicalY(mouseYOf(e)));
+        handleNameTap(toLogicalX(mouseXOf(e)), toLogicalY(mouseYOf(e)) - uiOffsetY());
         return;
     }
     if (state == HowTo && howToPage == 0) {            // a tap turns to page 2, then goes back
@@ -2700,20 +2753,51 @@ void GameWidget::drawHud(QPainter &p)
         drawText(p, "MUTE", W - 19, 9, 1, QColor(255, 110, 110));
 }
 
+// the screens designed for 240 pixels: menu, help, scores, name entry, story, ending
+void GameWidget::renderUiScreen(QPainter &p)
+{
+    if (isMenuState())       renderMenuScreen(p);
+    else if (state == Scene) drawSceneScreen(p);
+    else                     drawEndingScreen(p);
+}
+
 void GameWidget::renderFrame()
 {
     QPainter p(&frame);                  // antialiasing stays off: hard pixel edges
 
     drawPlayfieldFrame(p);                // background, grid dots, solid walls
 
-    // menu, high-score and name-entry screens have their own look
-    if (isMenuState()) {
-        renderMenuScreen(p);
+    // menu, high-score, name-entry, story and ending screens have their own
+    // look; they are 240 pixels tall and sit in the middle of a taller canvas
+    if (isMenuState() || state == Scene || state == Ending) {
+        if (H == UI_H) {
+            renderUiScreen(p);
+            return;
+        }
+        QImage ui(W, UI_H, QImage::Format_RGB32);
+        const int fullH = H;
+        H = UI_H;                                     // draw exactly as on the desktop
+        {
+            QPainter q(&ui);
+            drawPlayfieldFrame(q);
+            renderUiScreen(q);
+        }
+        H = fullH;
+        const int top = uiOffsetY();
+        if (state == Scene || state == Ending) {
+            // full-screen pictures: stretch their first and last rows to fill
+            p.drawImage(QRect(0, top, W, UI_H), ui);
+            p.drawImage(QRect(0, 0, W, top), ui, QRect(0, 0, W, 1));
+            p.drawImage(QRect(0, top + UI_H, W, H - top - UI_H), ui, QRect(0, UI_H - 1, W, 1));
+        } else {
+            // the HUD strip and top wall stay at the top; the rest is centred
+            // over the play-field background already drawn on the canvas
+            p.drawImage(QRect(0, 0, W, TOP), ui, QRect(0, 0, W, TOP));
+            p.drawImage(QRect(0, TOP + top, W, UI_H - TOP), ui, QRect(0, TOP, W, UI_H - TOP));
+        }
         return;
     }
     if (state == WorldMap) { drawMapScreen(p);    return; }
-    if (state == Scene)    { drawSceneScreen(p);  return; }
-    if (state == Ending)   { drawEndingScreen(p); return; }
 
     drawBricks(p);
     drawBoss(p);
@@ -2800,7 +2884,10 @@ void GameWidget::renderFrame()
 
     // floating message
     if (messageTimer > 0.0 && state == Playing)
-        drawTextCentered(p, message, 170, 2, messageColor);
+        drawTextCentered(p, message, 170 + uiOffsetY(), 2, messageColor);
+
+    // overlay text is laid out for 240 pixels: centre it in a taller canvas
+    p.translate(0, uiOffsetY());
 
     // state screens
     const bool newHigh = qualifies(score);
@@ -3363,7 +3450,7 @@ void GameWidget::beginEnding()
 
 int GameWidget::mapNodeAt(double lx, double ly) const
 {
-    if (ly < MAP_VIEW_Y || ly >= MAP_PANEL_Y) return -1;
+    if (ly < MAP_VIEW_Y || ly >= mapPanelY()) return -1;
     for (int n = 1; n <= Story::LEVELS; ++n) {
         const double sx = mapNodeX(n);
         const double sy = mapNodeY(n) - mapCam + MAP_VIEW_Y;
@@ -3378,10 +3465,10 @@ void GameWidget::drawMapScreen(QPainter &p)
     const bool on = int(animTime * 4.0) % 2 == 0;
     const int open = unlockedCount();
 
-    p.setClipRect(0, MAP_VIEW_Y, W, MAP_VIEW_H);
+    p.setClipRect(0, MAP_VIEW_Y, W, mapViewH());
 
     // ---- background: one land per chapter, with a dithered border between them
-    for (int sy = MAP_VIEW_Y; sy < MAP_PANEL_Y; sy += 2) {
+    for (int sy = MAP_VIEW_Y; sy < mapPanelY(); sy += 2) {
         const int wy = sy - MAP_VIEW_Y + cam;
         const int ch = chapterAtMapY(wy);
         QColor bg = chapterColor(ch).darker(ch == 2 ? 520 : 430);
@@ -3407,7 +3494,7 @@ void GameWidget::drawMapScreen(QPainter &p)
         const int wx = 6 + int((h >> 20) % unsigned(W - 17));
         if (std::fabs(wx + 2 - mapPathX(wy)) < 22.0) continue;
         const int sy = wy - cam + MAP_VIEW_Y;
-        if (sy < MAP_VIEW_Y - 8 || sy > MAP_PANEL_Y) continue;
+        if (sy < MAP_VIEW_Y - 8 || sy > mapPanelY()) continue;
         switch (chapterAtMapY(wy)) {
         case 0:  drawPixelArt(p, TREE_ART, 7, wx, sy, 1, TREE_PAL, 2);       break;
         case 1:  drawPixelArt(p, CRYSTAL_ART, 7, wx, sy, 1, CRYSTAL_PAL, 2); break;
@@ -3450,7 +3537,7 @@ void GameWidget::drawMapScreen(QPainter &p)
     for (int n = 1; n <= Story::LEVELS; ++n) {
         const int sx = mapNodeX(n);
         const int sy = mapNodeY(n) - cam + MAP_VIEW_Y;
-        if (sy < MAP_VIEW_Y - 20 || sy > MAP_PANEL_Y + 20) continue;
+        if (sy < MAP_VIEW_Y - 20 || sy > mapPanelY() + 20) continue;
 
         const Story::Level &def = Story::level(n);
         const bool isOpen = n <= open;
@@ -3525,27 +3612,27 @@ void GameWidget::drawMapScreen(QPainter &p)
     const Story::Level &def = Story::level(mapSel);
     const int ch = Story::chapterOf(mapSel);
     const QColor acc = chapterColor(ch);
-    p.fillRect(0, MAP_PANEL_Y, W, H - MAP_PANEL_Y, QColor(8, 9, 20));
-    p.fillRect(0, MAP_PANEL_Y, W, 1, acc);
-    drawTextCentered(p, QString::number(mapSel) + ". " + def.name, MAP_PANEL_Y + 4, 1,
+    p.fillRect(0, mapPanelY(), W, H - mapPanelY(), QColor(8, 9, 20));
+    p.fillRect(0, mapPanelY(), W, 1, acc);
+    drawTextCentered(p, QString::number(mapSel) + ". " + def.name, mapPanelY() + 4, 1,
                      def.boss ? QColor(255, 120, 160) : QColor(255, 220, 90));
     if (messageTimer > 0.0) {
-        drawTextCentered(p, message, MAP_PANEL_Y + 14, 1, messageColor);
+        drawTextCentered(p, message, mapPanelY() + 14, 1, messageColor);
     } else if (mapSel > open) {
-        drawTextCentered(p, "LOCKED", MAP_PANEL_Y + 14, 1, QColor(150, 150, 170));
+        drawTextCentered(p, "LOCKED", mapPanelY() + 14, 1, QColor(150, 150, 170));
     } else {
         // best score on the left, difficulty pips on the right
-        drawText(p, QString("BEST ") + QString::number(storyBest[mapSel]), 10, MAP_PANEL_Y + 14, 1, acc);
-        drawText(p, def.boss ? "FINAL QUEST" : "DIFFICULTY", 118, MAP_PANEL_Y + 14, 1, QColor(150, 160, 190));
+        drawText(p, QString("BEST ") + QString::number(storyBest[mapSel]), 10, mapPanelY() + 14, 1, acc);
+        drawText(p, def.boss ? "FINAL QUEST" : "DIFFICULTY", 118, mapPanelY() + 14, 1, QColor(150, 160, 190));
         const int diff = 1 + (mapSel - 1) / 3;                  // 1 .. 5
         if (!def.boss)
             for (int k = 0; k < 5; ++k)
-                p.fillRect(162 + k * 6, MAP_PANEL_Y + 15, 4, 3,
+                p.fillRect(162 + k * 6, mapPanelY() + 15, 4, 3,
                            k < diff ? QColor(255, 120 + 25 * (4 - k), 60) : QColor(45, 45, 65));
     }
     drawTextCentered(p, QString("CHAPTER ") + romanNumeral(ch) + ": " + Story::chapter(ch).name,
-                     MAP_PANEL_Y + 24, 1, QColor(110, 120, 160));
-    drawTextCentered(p, TOUCH_UI ? "TAP: CHOOSE  TAP AGAIN: PLAY" : "ARROWS: CHOOSE  ENTER: PLAY  ESC: MENU", MAP_PANEL_Y + 33, 1,
+                     mapPanelY() + 24, 1, QColor(110, 120, 160));
+    drawTextCentered(p, TOUCH_UI ? "TAP: CHOOSE  TAP AGAIN: PLAY" : "ARROWS: CHOOSE  ENTER: PLAY  ESC: MENU", mapPanelY() + 33, 1,
                      on ? QColor(200, 210, 230) : QColor(150, 160, 190));
 }
 
@@ -3697,12 +3784,12 @@ void GameWidget::paintEvent(QPaintEvent *)
     p.fillRect(rect(), Qt::black);
 
     // scale the small canvas up with hard edges (no smoothing)
-    const int s = viewScale();
-    int ox = viewOffsetX();
-    int oy = viewOffsetY();
+    const double s = viewScale();
+    double ox = viewOffsetX();
+    double oy = viewOffsetY();
     if (shakeTimer > 0.0) {
         ox += (std::rand() % 3 - 1) * s;
         oy += (std::rand() % 3 - 1) * s;
     }
-    p.drawImage(QRect(ox, oy, W * s, H * s), frame);
+    p.drawImage(QRectF(ox, oy, W * s, H * s), frame);
 }
