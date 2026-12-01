@@ -13,6 +13,8 @@
 #include "story.h"
 
 class QPainter;
+class QAccelerometer;
+class QGyroscope;
 
 // Pixel-art Brick Breaker.
 // The whole game is drawn into a tiny 208 x 240 pixel image (26 x 30 tiles of
@@ -160,6 +162,12 @@ private:
     bool rightHeld = false;
     bool fireHeld = false;
 
+    // Android motion controls (unused on the desktop)
+    QAccelerometer *accel = nullptr;
+    QGyroscope *gyro = nullptr;
+    double tiltX = 0.0;             // smoothed sideways acceleration (m/s^2)
+    double flickCooldown = 0.0;     // stops one twist from counting twice
+
     QImage frame;           // the small pixel canvas
     QTimer timer;
     QElapsedTimer clock;
@@ -217,6 +225,9 @@ private:
     int  mapNodeAt(double lx, double ly) const;
     void handleMapKey(QKeyEvent *e);
     void handleSceneKey(QKeyEvent *e);
+    void handleBackKey();
+    void handleNameTap(double lx, double ly);
+    void updateSensors(double dt);
     bool isBossLevel() const;
 
     // ---- simulation ----

@@ -8,6 +8,10 @@
 #include <QPaintEvent>
 #include <QSettings>
 #include <QDate>
+#ifdef Q_OS_ANDROID
+#include <QAccelerometer>
+#include <QGyroscope>
+#endif
 
 #include <cmath>
 #include <cstdlib>
@@ -62,6 +66,19 @@ const int    BOSS_H      = 16;
 const double BOSS_Y      = 30.0;
 const int    BOSS_HP     = 24;
 const int    SHIELD_ROW  = 3;             // brick row Morvax rebuilds when he gets angry
+
+// Android: touch hints on screen, and the motion controls
+#ifdef Q_OS_ANDROID
+const bool TOUCH_UI = true;
+#else
+const bool TOUCH_UI = false;
+#endif
+const double TILT_SMOOTH    = 0.8;        // low-pass filter: share of the old value kept
+const double TILT_DEAD      = 0.6;        // m/s^2 of tilt ignored, so a level phone keeps still
+const double TILT_GAIN      = 55.0;       // paddle speed (px/s) per m/s^2 of tilt
+const double TILT_MAX_SPEED = 260.0;
+const double FLICK_RATE     = 300.0;      // a twist faster than this (degrees/s) acts like SPACE
+const double FLICK_COOLDOWN = 0.4;
 
 // Level layouts, 12 characters per row:
 //   '.' empty      '1'..'3' brick that needs that many hits
@@ -819,6 +836,13 @@ GameWidget::GameWidget(QWidget *parent)
     loadLevel(1);
     resetBallOnPaddle();
 
+#ifdef Q_OS_ANDROID
+    accel = new QAccelerometer(this);
+    accel->start();
+    gyro = new QGyroscope(this);
+    gyro->start();
+#endif
+
     connect(&timer, &QTimer::timeout, this, &GameWidget::tick);
     timer.start(16);
     clock.start();
@@ -1055,6 +1079,7 @@ void GameWidget::primaryAction()
         fireLasers();       // does nothing unless the laser power-up is active
         break;
     case Paused:
+        togglePause();      // a tap resumes (there is no P key on a phone)
         break;
     }
 }
@@ -1387,6 +1412,7 @@ void GameWidget::tick()
         if (reverseTimer > 0.0) move = -move;         // curse: controls are flipped
         if (freezeTimer <= 0.0)                       // a frozen paddle cannot move
             paddleX += move * PADDLE_SPEED * dt;
+        updateSensors(dt);                            // Android: tilt and twist
 
         double target = basePaddleW();
         if (wideTimer > 0.0) target += PADDLE_W_WIDE - PADDLE_W_BASE;
@@ -2323,6 +2349,78 @@ void GameWidget::handleNameKey(QKeyEvent *e)
     }
 }
 
+// Android motion controls. Tilting the phone sideways moves the paddle; a
+// quick twist (gyroscope) does what SPACE does: launch, release, fire.
+void GameWidget::updateSensors(double dt)
+{
+#ifdef Q_OS_ANDROID
+    if (flickCooldown > 0.0) flickCooldown = std::fmax(0.0, flickCooldown - dt);
+    if (accel && accel->reading())                    // low-pass filter against hand shake
+        tiltX = TILT_SMOOTH * tiltX + (1.0 - TILT_SMOOTH) * accel->reading()->x();
+
+    if (freezeTimer <= 0.0 && std::fabs(tiltX) >= TILT_DEAD) {
+        // tilting the right side down gives a negative x reading
+        const double t = tiltX > 0.0 ? tiltX - TILT_DEAD : tiltX + TILT_DEAD;
+        double v = clampd(-t * TILT_GAIN, -TILT_MAX_SPEED, TILT_MAX_SPEED);
+        if (reverseTimer > 0.0) v = -v;               // curse: controls are flipped
+        paddleX = clampd(paddleX + v * dt, LEFT + paddleW / 2.0, RIGHT - paddleW / 2.0);
+    }
+
+    if (gyro && gyro->reading() && flickCooldown <= 0.0) {
+        const double wx = gyro->reading()->x();       // degrees per second
+        const double wy = gyro->reading()->y();
+        const double wz = gyro->reading()->z();
+        if (std::sqrt(wx * wx + wy * wy + wz * wz) > FLICK_RATE) {
+            flickCooldown = FLICK_COOLDOWN;
+            primaryAction();
+        }
+    }
+#else
+    Q_UNUSED(dt);
+#endif
+}
+
+// Android BACK button: one step back, like ESC on the desktop
+void GameWidget::handleBackKey()
+{
+    switch (state) {
+    case Menu:       close();                       break;
+    case HowTo:
+    case Scores:     goMenu();                      break;
+    case EnterName:  goMenu(0);                     break;
+    case WorldMap:   goMenu(MI_STORY);              break;
+    case Scene:      skipScene();                   break;
+    case Playing:    togglePause();                 break;
+    case Paused:
+    case Ready:      finishRun();                   break;
+    case Ending:
+    case LevelClear: primaryAction();               break;
+    case GameOver:
+    case Won:        if (endLock <= 0.0) finishRun(); break;
+    }
+}
+
+// initials by touch: tap above the middle of a letter for the next one,
+// below for the previous one; tap the bottom line to save
+void GameWidget::handleNameTap(double lx, double ly)
+{
+    if (ly >= 204.0) {
+        confirmName();
+        return;
+    }
+    const int x0 = (W - (3 * 16 - 4)) / 2;
+    if (ly < 110.0 || ly > 170.0) return;
+    for (int i = 0; i < 3; ++i) {
+        const int x = x0 + i * 16;
+        if (lx < x - 2 || lx >= x + 14) continue;
+        nameCursor = i;
+        if (ly < 142.0) nameIdx[i] = (nameIdx[i] + 1) % NAME_COUNT;
+        else            nameIdx[i] = (nameIdx[i] + NAME_COUNT - 1) % NAME_COUNT;
+        sound.play(SoundManager::SFX_WALL);
+        return;
+    }
+}
+
 // world map: choose a level along the path
 void GameWidget::handleMapKey(QKeyEvent *e)
 {
@@ -2400,6 +2498,10 @@ void GameWidget::handleSceneKey(QKeyEvent *e)
 
 void GameWidget::keyPressEvent(QKeyEvent *e)
 {
+    if (e->key() == Qt::Key_Back) {                   // Android: acted on when released
+        e->accept();
+        return;
+    }
     if (state == Menu)      { handleMenuKey(e); return; }
     if (state == EnterName) { handleNameKey(e); return; }
     if (state == HowTo || state == Scores) { handleInfoKey(e); return; }
@@ -2462,6 +2564,11 @@ void GameWidget::keyPressEvent(QKeyEvent *e)
 
 void GameWidget::keyReleaseEvent(QKeyEvent *e)
 {
+    if (e->key() == Qt::Key_Back) {                   // accepted, so Android does not close the app
+        e->accept();
+        if (!e->isAutoRepeat()) handleBackKey();
+        return;
+    }
     if (e->isAutoRepeat()) return;
     switch (e->key()) {
     case Qt::Key_Left:
@@ -2510,7 +2617,15 @@ void GameWidget::mousePressEvent(QMouseEvent *e)
         }
         return;
     }
-    if (state == EnterName) return;                    // typing initials: keyboard only
+    if (state == EnterName) {                          // initials: keyboard, or tap the letters
+        handleNameTap(toLogicalX(mouseXOf(e)), toLogicalY(mouseYOf(e)));
+        return;
+    }
+    if (state == HowTo && howToPage == 0) {            // a tap turns to page 2, then goes back
+        howToPage = 1;
+        sound.play(SoundManager::SFX_WALL);
+        return;
+    }
     if (state == WorldMap) {                           // click a level: select, click again: play
         const int n = mapNodeAt(toLogicalX(mouseXOf(e)), toLogicalY(mouseYOf(e)));
         if (n < 1) return;
@@ -2703,11 +2818,14 @@ void GameWidget::renderFrame()
         drawTextCentered(p, QString("LEVEL ") + QString::number(level), 150, 3, QColor(255, 255, 255));
         if (storyMode)
             drawTextCentered(p, Story::level(level).name, 170, 1, chapterColor(Story::chapterOf(level)));
-        drawTextCentered(p, "PRESS SPACE OR CLICK TO LAUNCH", 182, 1, QColor(200, 210, 230));
-        drawTextCentered(p, storyMode ? "ESC: MAP" : "ESC: MENU", 194, 1, QColor(120, 130, 170));
+        drawTextCentered(p, TOUCH_UI ? "TWIST THE PHONE OR TAP TO LAUNCH" : "PRESS SPACE OR CLICK TO LAUNCH", 182, 1, QColor(200, 210, 230));
+        drawTextCentered(p, storyMode ? (TOUCH_UI ? "BACK: MAP" : "ESC: MAP") : (TOUCH_UI ? "BACK: MENU" : "ESC: MENU"), 194, 1, QColor(120, 130, 170));
         break;
     case Paused:
-        drawOverlay(p, "PAUSED", "", "", storyMode ? "P: RESUME  R: RESTART  Q: MAP" : "P: RESUME   Q: MENU");
+        if (TOUCH_UI)
+            drawOverlay(p, "PAUSED", "", "", storyMode ? "TAP: RESUME   BACK: MAP" : "TAP: RESUME   BACK: MENU");
+        else
+            drawOverlay(p, "PAUSED", "", "", storyMode ? "P: RESUME  R: RESTART  Q: MAP" : "P: RESUME   Q: MENU");
         break;
     case LevelClear:
         if (storyMode) {
@@ -2717,21 +2835,22 @@ void GameWidget::renderFrame()
         drawOverlay(p, "LEVEL CLEARED!",
                     QString("BONUS +") + QString::number(lastBonus),
                     QString("SCORE ") + QString::number(score),
-                    "PRESS SPACE FOR THE NEXT LEVEL");
+                    TOUCH_UI ? "TAP FOR THE NEXT LEVEL" : "PRESS SPACE FOR THE NEXT LEVEL");
         break;
     case GameOver:
         if (storyMode) {
             drawOverlay(p, "LEVEL FAILED",
                         QString("SCORE ") + QString::number(score),
                         Story::level(level).name,
-                        "SPACE: TRY AGAIN   ESC: MAP",
+                        TOUCH_UI ? "TAP: TRY AGAIN   BACK: MAP" : "SPACE: TRY AGAIN   ESC: MAP",
                         chapterColor(Story::chapterOf(level)));
             break;
         }
         drawOverlay(p, "GAME OVER",
                     QString("SCORE ") + QString::number(score),
                     newHigh ? QString("NEW HIGH SCORE!") : QString(QString("BEST ") + QString::number(highScore)),
-                    newHigh ? "SPACE: ENTER YOUR NAME" : "SPACE: AGAIN   ESC: MENU",
+                    newHigh ? (TOUCH_UI ? "TAP: ENTER YOUR NAME" : "SPACE: ENTER YOUR NAME")
+                            : (TOUCH_UI ? "TAP: AGAIN   BACK: MENU" : "SPACE: AGAIN   ESC: MENU"),
                     newHigh ? (blinkOn ? QColor(255, 220, 90) : QColor(255, 255, 255))
                             : QColor(200, 210, 230));
         break;
@@ -2739,7 +2858,8 @@ void GameWidget::renderFrame()
         drawOverlay(p, "YOU WIN!",
                     QString("SCORE ") + QString::number(score),
                     newHigh ? QString("NEW HIGH SCORE!") : QString(QString("BEST ") + QString::number(highScore)),
-                    newHigh ? "SPACE: ENTER YOUR NAME" : "SPACE: AGAIN   ESC: MENU",
+                    newHigh ? (TOUCH_UI ? "TAP: ENTER YOUR NAME" : "SPACE: ENTER YOUR NAME")
+                            : (TOUCH_UI ? "TAP: AGAIN   BACK: MENU" : "SPACE: AGAIN   ESC: MENU"),
                     newHigh ? (blinkOn ? QColor(255, 220, 90) : QColor(255, 255, 255))
                             : QColor(200, 210, 230));
         break;
@@ -2845,7 +2965,7 @@ void GameWidget::drawStoryClear(QPainter &p)
         drawTextCentered(p, "CLEAR WITHOUT LOSING A LIFE FOR 3 STARS", 148, 1, QColor(120, 130, 170));
 
     if (endLock <= 0.0) {
-        drawTextCentered(p, "SPACE: CONTINUE   R: REPLAY", 164, 1, on ? QColor(255, 220, 90) : QColor(200, 210, 230));
+        drawTextCentered(p, TOUCH_UI ? "TAP TO CONTINUE" : "SPACE: CONTINUE   R: REPLAY", 164, 1, on ? QColor(255, 220, 90) : QColor(200, 210, 230));
     }
 }
 
@@ -2928,8 +3048,8 @@ void GameWidget::drawMenu(QPainter &p)
         drawTextCentered(p, menuLabel(i), y, 2, sel ? QColor(255, 220, 90) : QColor(185, 195, 230));
     }
 
-    drawTextCentered(p, "UP/DOWN + ENTER OR CLICK", 198, 1, QColor(120, 130, 170));
-    drawTextCentered(p, "M: SOUND ON/OFF", 210, 1, QColor(120, 130, 170));
+    drawTextCentered(p, TOUCH_UI ? "TAP AN OPTION" : "UP/DOWN + ENTER OR CLICK", 198, 1, QColor(120, 130, 170));
+    drawTextCentered(p, TOUCH_UI ? "TILT TO MOVE, TWIST TO LAUNCH" : "M: SOUND ON/OFF", 210, 1, QColor(120, 130, 170));
 }
 
 void GameWidget::drawScoresScreen(QPainter &p)
@@ -2978,7 +3098,7 @@ void GameWidget::drawScoresScreen(QPainter &p)
     if (clearArmed)
         drawTextCentered(p, "PRESS DEL AGAIN TO CLEAR", 196, 1, on ? QColor(255, 110, 110) : QColor(255, 255, 255));
     else
-        drawTextCentered(p, "ENTER: BACK   DEL: CLEAR", 196, 1, QColor(200, 210, 230));
+        drawTextCentered(p, TOUCH_UI ? "TAP: BACK" : "ENTER: BACK   DEL: CLEAR", 196, 1, QColor(200, 210, 230));
     drawTextCentered(p, "SAVED ON THIS COMPUTER", 210, 1, QColor(110, 120, 160));
 }
 
@@ -2990,9 +3110,9 @@ void GameWidget::drawHowToScreen(QPainter &p)
     drawText(p, QString::number(howToPage + 1) + "/2", RIGHT - 16, 30, 1, QColor(120, 130, 170));
 
     if (howToPage == 0) {
-        drawTextCentered(p, "MOVE: MOUSE OR ARROWS OR A/D", 44, 1, txt);
-        drawTextCentered(p, "SPACE: LAUNCH BALL / FIRE LASERS", 55, 1, txt);
-        drawTextCentered(p, "P: PAUSE  R: RESTART  M: MUTE", 66, 1, txt);
+        drawTextCentered(p, TOUCH_UI ? "MOVE: TILT THE PHONE OR DRAG" : "MOVE: MOUSE OR ARROWS OR A/D", 44, 1, txt);
+        drawTextCentered(p, TOUCH_UI ? "TWIST PHONE: LAUNCH / FIRE LASERS" : "SPACE: LAUNCH BALL / FIRE LASERS", 55, 1, txt);
+        drawTextCentered(p, TOUCH_UI ? "BACK: PAUSE   TAP: RESUME" : "P: PAUSE  R: RESTART  M: MUTE", 66, 1, txt);
         drawTextCentered(p, "BREAK ALL BRICKS TO CLEAR A LEVEL", 82, 1, QColor(255, 255, 255));
 
         struct Row { QColor col; int kind; bool faded; const char *label; };
@@ -3030,7 +3150,7 @@ void GameWidget::drawHowToScreen(QPainter &p)
         drawTextCentered(p, "ZAP: LIGHTNING HITS 4 BRICKS", 188, 1, dim);
         drawTextCentered(p, "CURSES HAVE A SKULL: AVOID THEM!", 204, 1, QColor(255, 120, 120));
     }
-    drawTextCentered(p, "LEFT/RIGHT: PAGE   ENTER: BACK", 224, 1, QColor(120, 130, 170));
+    drawTextCentered(p, TOUCH_UI ? "TAP: NEXT PAGE / BACK" : "LEFT/RIGHT: PAGE   ENTER: BACK", 224, 1, QColor(120, 130, 170));
 }
 
 void GameWidget::drawNameScreen(QPainter &p)
@@ -3064,10 +3184,10 @@ void GameWidget::drawNameScreen(QPainter &p)
         }
     }
 
-    drawTextCentered(p, "UP/DOWN: CHANGE LETTER", 172, 1, QColor(200, 210, 230));
-    drawTextCentered(p, "LEFT/RIGHT: MOVE", 183, 1, QColor(200, 210, 230));
+    drawTextCentered(p, TOUCH_UI ? "TAP ABOVE A LETTER: NEXT" : "UP/DOWN: CHANGE LETTER", 172, 1, QColor(200, 210, 230));
+    drawTextCentered(p, TOUCH_UI ? "TAP BELOW A LETTER: BACK" : "LEFT/RIGHT: MOVE", 183, 1, QColor(200, 210, 230));
     drawTextCentered(p, "OR JUST TYPE YOUR LETTERS", 194, 1, QColor(200, 210, 230));
-    drawTextCentered(p, "ENTER: SAVE   ESC: SKIP", 212, 1, on ? QColor(255, 220, 90) : QColor(150, 160, 190));
+    drawTextCentered(p, TOUCH_UI ? "TAP HERE TO SAVE" : "ENTER: SAVE   ESC: SKIP", 212, 1, on ? QColor(255, 220, 90) : QColor(150, 160, 190));
 }
 
 // ---------------------------------------------------------------------------
@@ -3425,7 +3545,7 @@ void GameWidget::drawMapScreen(QPainter &p)
     }
     drawTextCentered(p, QString("CHAPTER ") + romanNumeral(ch) + ": " + Story::chapter(ch).name,
                      MAP_PANEL_Y + 24, 1, QColor(110, 120, 160));
-    drawTextCentered(p, "ARROWS: CHOOSE  ENTER: PLAY  ESC: MENU", MAP_PANEL_Y + 33, 1,
+    drawTextCentered(p, TOUCH_UI ? "TAP: CHOOSE  TAP AGAIN: PLAY" : "ARROWS: CHOOSE  ENTER: PLAY  ESC: MENU", MAP_PANEL_Y + 33, 1,
                      on ? QColor(200, 210, 230) : QColor(150, 160, 190));
 }
 
@@ -3529,7 +3649,7 @@ void GameWidget::drawSceneScreen(QPainter &p)
         drawSprite(p, DOWN_ARROW, 3, bx + bw - 10, by + bh - 7 + bob, QColor(255, 220, 90));
     }
 
-    drawTextCentered(p, "SPACE: NEXT   ESC: SKIP", 224, 1, QColor(120, 130, 170));
+    drawTextCentered(p, TOUCH_UI ? "TAP: NEXT   BACK: SKIP" : "SPACE: NEXT   ESC: SKIP", 224, 1, QColor(120, 130, 170));
 }
 
 void GameWidget::drawEndingScreen(QPainter &p)
@@ -3565,7 +3685,7 @@ void GameWidget::drawEndingScreen(QPainter &p)
     drawTextCentered(p, "THANK YOU FOR PLAYING", 198, 1, QColor(200, 210, 230));
     drawParticles(p);
     if (endLock <= 0.0)
-        drawTextCentered(p, "SPACE: BACK TO THE MAP", 222, 1,
+        drawTextCentered(p, TOUCH_UI ? "TAP: BACK TO THE MAP" : "SPACE: BACK TO THE MAP", 222, 1,
                          int(animTime * 4.0) % 2 ? QColor(255, 220, 90) : QColor(150, 160, 190));
 }
 

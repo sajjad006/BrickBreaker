@@ -12,7 +12,11 @@ int main(int argc, char *argv[])
     QCoreApplication::setApplicationName("BrickBreaker");
 
     GameWidget game;
+#ifdef Q_OS_ANDROID
+    game.showFullScreen();
+#else
     game.show();
+#endif
 
     return app.exec();
 }
