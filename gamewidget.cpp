@@ -7,13 +7,19 @@
 #include <QFocusEvent>
 #include <QPaintEvent>
 #include <QResizeEvent>
+#include <QWheelEvent>
+#include <QScreen>
+#include <QGuiApplication>
 #include <QSettings>
 #include <QDate>
 #ifdef Q_OS_ANDROID
 #include <QAccelerometer>
 #include <QGyroscope>
+#include <QJniObject>
+#include <QtCore/qcoreapplication_platform.h>
 #endif
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -89,6 +95,15 @@ const double TILT_GAIN      = 170.0;      // paddle speed (px/s) per m/s^2 of ti
 const double TILT_MAX_SPEED = 700.0;
 const double FLICK_RATE     = 250.0;      // a twist faster than this (degrees/s) acts like SPACE
 const double FLICK_COOLDOWN = 0.4;
+const int    ANDROID_KEEP_SCREEN_ON = 0x80;   // WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+
+// pause / game-over buttons (in the 240-pixel overlay layout)
+const int BTN_Y0   = 112;
+const int BTN_STEP = 20;
+const int BTN_W    = 124;
+const int BTN_H    = 15;
+// the pause button in the top right corner of the HUD
+const int PAUSE_BTN_X = 208 - 15;
 
 // Level layouts, 12 characters per row:
 //   '.' empty      '1'..'3' brick that needs that many hits
@@ -195,8 +210,10 @@ int brickTop(int r)  { return BRICK_Y0 + fieldShift() + r * BRICK_H; }
 // Colors
 // ---------------------------------------------------------------------------
 
-// power types 8 and up are curses (power-downs), see GameWidget::PowerType
-bool isCurse(int type) { return type >= 8; }
+// power types 13 and up are curses (power-downs), see GameWidget::PowerType
+const int FIRST_CURSE = 13;
+const int POWER_KINDS = 17;
+bool isCurse(int type) { return type >= FIRST_CURSE; }
 
 QColor powerColor(int type)
 {
@@ -209,39 +226,60 @@ QColor powerColor(int type)
     case 5:  return QColor(255, 90, 30);    // fireball
     case 6:  return QColor(200, 200, 255);  // barrier
     case 7:  return QColor(220, 120, 255);  // zap
-    case 8:  return QColor(255, 80, 80);    // curse: tiny paddle
-    case 9:  return QColor(255, 120, 70);   // curse: fast ball
-    case 10: return QColor(255, 90, 160);   // curse: reversed controls
+    case 8:  return QColor(255, 200, 40);   // double points
+    case 9:  return QColor(240, 70, 90);    // magnet
+    case 10: return QColor(90, 240, 170);   // seeker balls
+    case 11: return QColor(170, 180, 205);  // missiles
+    case 12: return QColor(255, 90, 130);   // 1UP
+    case 13: return QColor(255, 80, 80);    // curse: tiny paddle
+    case 14: return QColor(255, 120, 70);   // curse: fast ball
+    case 15: return QColor(255, 90, 160);   // curse: reversed controls
     default: return QColor(170, 110, 255);  // curse: darkness
     }
 }
 
 char powerLetter(int type)
 {
-    switch (type) {
-    case 0:  return 'W';
-    case 1:  return 'S';
-    case 2:  return 'M';
-    case 3:  return 'L';
-    case 4:  return 'G';
-    case 5:  return 'F';
-    case 6:  return 'B';
-    case 7:  return 'Z';
-    case 8:  return 'T';
-    case 9:  return '!';
-    case 10: return 'R';
-    default: return 'D';
-    }
+    static const char letters[POWER_KINDS + 1] = "WSMLGFBZ*UHI+T!RD";
+    return letters[type < 0 ? 0 : (type >= POWER_KINDS ? POWER_KINDS - 1 : type)];
 }
 
 const char *powerName(int type)
 {
-    static const char *const names[12] = {
+    static const char *const names[POWER_KINDS] = {
         "WIDE", "SLOW", "MULTI", "LASER", "STICKY", "FIRE", "BARRIER", "ZAP",
+        "X2 SCORE", "MAGNET", "SEEKER", "MISSILES", "1UP",
         "TINY", "FAST", "REVERSE", "DARK"
     };
-    return names[type < 0 ? 0 : (type > 11 ? 11 : type)];
+    return names[type < 0 ? 0 : (type >= POWER_KINDS ? POWER_KINDS - 1 : type)];
 }
+
+// ---------------------------------------------------------------------------
+// In-game dialogue (story mode): short lines that pop up while you play
+// ---------------------------------------------------------------------------
+const char *const PIP_LIFE_LOST[4] = {
+    "OUCH! DON'T WORRY, I CAUGHT THE SPARK. TRY AGAIN!",
+    "SHAKE IT OFF, WARDEN. WE'VE GOT THIS!",
+    "CLOSE ONE! KEEP YOUR EYES ON THE ORB.",
+    "THE LIGHT DOESN'T GIVE UP. NEITHER DO WE!"
+};
+const char *const MORVAX_CURSE[4] = {
+    "HA! MY CURSE SUITS YOU, LITTLE WARDEN.",
+    "DID YOU REALLY THINK THAT WAS A GIFT?",
+    "THE DARK ALWAYS COLLECTS ITS DEBTS.",
+    "GREEDY HANDS CATCH SHADOWS. HA HA HA!"
+};
+const char *const PIP_POWER[4] = {
+    "OOH, SHINY! USE IT WELL!",
+    "YES! THAT'S A GOOD ONE!",
+    "GRAB THEM ALL, WARDEN! WELL, NOT THE SKULLS.",
+    "THE BRICKS ARE IN TROUBLE NOW!"
+};
+const char *const PIP_COMBO[3] = {
+    "WHOA! LOOK AT THAT CHAIN!",
+    "YOU'RE ON FIRE, WARDEN!",
+    "THE LIGHT IS POURING OUT!"
+};
 
 QColor rowColor(int r)
 {
@@ -398,6 +436,70 @@ void setCanvasHeight(int h)
     PADDLE_Y = H - 16.0;
     BARRIER_Y = H - 6.0;
 }
+
+#ifdef Q_OS_ANDROID
+// The parts of the screen the game must not draw on, in physical pixels:
+// status / navigation bars (when shown), the camera cut-out, and the rounded
+// corners. Returns false when Android could not tell us (too early).
+bool androidSafeInsets(int &l, int &t, int &r, int &b, int &cornerTop, int &cornerBottom)
+{
+    l = t = r = b = cornerTop = cornerBottom = 0;
+    QJniObject act(QNativeInterface::QAndroidApplication::context());
+    if (!act.isValid()) return false;
+    QJniObject win = act.callObjectMethod("getWindow", "()Landroid/view/Window;");
+    if (!win.isValid()) return false;
+    QJniObject decor = win.callObjectMethod("getDecorView", "()Landroid/view/View;");
+    if (!decor.isValid()) return false;
+    QJniObject wi = decor.callObjectMethod("getRootWindowInsets", "()Landroid/view/WindowInsets;");
+    if (!wi.isValid()) return false;
+
+    const int sdk = QNativeInterface::QAndroidApplication::sdkVersion();
+    if (sdk >= 30) {
+        const jint types =
+            QJniObject::callStaticMethod<jint>("android/view/WindowInsets$Type", "systemBars", "()I")
+          | QJniObject::callStaticMethod<jint>("android/view/WindowInsets$Type", "displayCutout", "()I");
+        QJniObject in = wi.callObjectMethod("getInsets", "(I)Landroid/graphics/Insets;", types);
+        if (in.isValid()) {
+            l = in.getField<jint>("left");
+            t = in.getField<jint>("top");
+            r = in.getField<jint>("right");
+            b = in.getField<jint>("bottom");
+        }
+    } else {
+        l = wi.callMethod<jint>("getSystemWindowInsetLeft", "()I");
+        t = wi.callMethod<jint>("getSystemWindowInsetTop", "()I");
+        r = wi.callMethod<jint>("getSystemWindowInsetRight", "()I");
+        b = wi.callMethod<jint>("getSystemWindowInsetBottom", "()I");
+        if (sdk >= 28) {
+            QJniObject cut = wi.callObjectMethod("getDisplayCutout", "()Landroid/view/DisplayCutout;");
+            if (cut.isValid()) {
+                l = std::max(l, int(cut.callMethod<jint>("getSafeInsetLeft", "()I")));
+                t = std::max(t, int(cut.callMethod<jint>("getSafeInsetTop", "()I")));
+                r = std::max(r, int(cut.callMethod<jint>("getSafeInsetRight", "()I")));
+                b = std::max(b, int(cut.callMethod<jint>("getSafeInsetBottom", "()I")));
+            }
+        }
+    }
+    if (sdk >= 31) {                    // RoundedCorner.POSITION_TOP_LEFT .. BOTTOM_LEFT = 0 .. 3
+        for (int pos = 0; pos < 4; ++pos) {
+            QJniObject rc = wi.callObjectMethod("getRoundedCorner", "(I)Landroid/view/RoundedCorner;", jint(pos));
+            if (!rc.isValid()) continue;
+            const int rad = rc.callMethod<jint>("getRadius", "()I");
+            if (pos < 2) cornerTop = std::max(cornerTop, rad);
+            else         cornerBottom = std::max(cornerBottom, rad);
+        }
+    }
+    return true;
+}
+
+// how far a rounded corner of radius rad reaches down at distance d from the side
+int cornerDepth(double rad, double d)
+{
+    if (rad <= 0.0 || d >= rad) return 0;
+    const double k = rad - d;
+    return int(std::ceil(rad - std::sqrt(rad * rad - k * k)));
+}
+#endif
 
 void drawOverlay(QPainter &p, const QString &title, const QString &l1,
                  const QString &l2, const QString &l3,
@@ -836,8 +938,15 @@ GameWidget::GameWidget(QWidget *parent)
     std::srand(unsigned(std::time(nullptr)));
 
     setWindowTitle("Brick Breaker - Pixel");
-    setMinimumSize(W, H);
-    resize(W * 3, H * 3);
+    setMinimumSize(W, UI_H);
+    if (!TOUCH_UI) {
+        // desktop: a tall, phone-shaped window like the mobile game, as big as
+        // the screen comfortably allows, at a whole-number zoom
+        const QRect avail = screen() ? screen()->availableGeometry() : QRect(0, 0, 1280, 800);
+        const int maxH = int(avail.height() * 0.92);
+        const int zoom = std::max(1, std::min(maxH / 320, (avail.width() - 40) / W));
+        resize(W * zoom, std::min(416 * zoom, maxH));
+    }
     setFocusPolicy(Qt::StrongFocus);
     setMouseTracking(true);
 
@@ -858,6 +967,7 @@ GameWidget::GameWidget(QWidget *parent)
     for (int i = 0; i < MAX_BOLTS; ++i)     bolts[i].active = false;
     for (int i = 0; i < MAX_POPUPS; ++i)    popups[i].active = false;
     for (int i = 0; i < MAX_ZAPS; ++i)      zaps[i].active = false;
+    for (int i = 0; i < MAX_ROCKETS; ++i)   rockets[i].active = false;
 
     paddleX = W / 2.0;
     paddleW = PADDLE_W_BASE;
@@ -868,15 +978,138 @@ GameWidget::GameWidget(QWidget *parent)
     accel = new QAccelerometer(this);
     accel->setDataRate(int(SENSOR_RATE));
     accel->setSkipDuplicates(false);
-    accel->start();
     gyro = new QGyroscope(this);
     gyro->setDataRate(int(SENSOR_RATE));
-    gyro->start();
+    setSensorsActive(true);
+
+    // tilt-only play means nobody touches the screen: keep it from going
+    // dark (and the phone from locking) while the game is open
+    keepScreenOn();
+    // pause, and stop the sensors, when the app goes to the background
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged,
+            this, &GameWidget::onAppStateChanged);
+    // the window insets (camera cut-out, rounded corners) are only known
+    // once the window is on screen: look again a few times
+    QTimer::singleShot(250,  this, [this]() { layoutCanvas(); });
+    QTimer::singleShot(1000, this, [this]() { layoutCanvas(); });
+    QTimer::singleShot(3000, this, [this]() { layoutCanvas(); });
 #endif
 
     connect(&timer, &QTimer::timeout, this, &GameWidget::tick);
+    timer.setTimerType(Qt::PreciseTimer);           // even frame pacing: smooth motion
     timer.start(16);
     clock.start();
+    dragClock.start();
+}
+
+// ---------------------------------------------------------------------------
+// Android integration: screen stays on, background pause, safe area
+// ---------------------------------------------------------------------------
+
+void GameWidget::keepScreenOn()
+{
+#ifdef Q_OS_ANDROID
+    // window flags may only be changed on Android's own UI thread
+    (void)QNativeInterface::QAndroidApplication::runOnAndroidMainThread([]() -> QVariant {
+        QJniObject act(QNativeInterface::QAndroidApplication::context());
+        if (!act.isValid()) return QVariant();
+        QJniObject win = act.callObjectMethod("getWindow", "()Landroid/view/Window;");
+        if (win.isValid())
+            win.callMethod<void>("addFlags", "(I)V", jint(ANDROID_KEEP_SCREEN_ON));
+        return QVariant();
+    });
+#endif
+}
+
+void GameWidget::setSensorsActive(bool on)
+{
+#ifdef Q_OS_ANDROID
+    if (on) {
+        if (accel) accel->start();
+        if (gyro)  gyro->start();
+    } else {
+        if (accel) accel->stop();
+        if (gyro)  gyro->stop();
+    }
+    tiltX = 0.0;
+#else
+    Q_UNUSED(on);
+#endif
+}
+
+void GameWidget::onAppStateChanged(Qt::ApplicationState s)
+{
+    if (s == Qt::ApplicationActive) {
+        setSensorsActive(true);
+        keepScreenOn();
+        layoutCanvas();
+        clock.restart();                              // no huge time step after the break
+        if (!timer.isActive()) timer.start(16);
+        return;
+    }
+    // going to the background (home button, a call, screen off): pause the
+    // game so nothing happens unseen, and stop the sensors to save battery
+    leftHeld = rightHeld = fireHeld = false;
+    if (state == Playing || state == Ready) enterOverlay(Paused);
+    setSensorsActive(false);
+    timer.stop();
+}
+
+// widget pixels covered by the cut-out / rounded corners / system bars
+void GameWidget::updateSafeArea()
+{
+#ifdef Q_OS_ANDROID
+    int l, t, r, b, ct, cb;
+    const double dpr = devicePixelRatioF() > 0.0 ? devicePixelRatioF() : 1.0;
+    if (!androidSafeInsets(l, t, r, b, ct, cb)) {
+        // Android could not tell us yet: leave a small margin to be safe
+        safeL = safeR = 0;
+        safeT = int(height() * 0.035);
+        safeB = int(height() * 0.02);
+        return;
+    }
+    // the HUD text starts 3 canvas pixels from the side: keep it out of the
+    // rounded corners, too
+    const double physW = width() * dpr - l - r;
+    const double edge = 3.0 * physW / W;
+    t = std::max(t, cornerDepth(ct, edge));
+    b = std::max(b, cornerDepth(cb, edge));
+    safeL = int(std::ceil(l / dpr));
+    safeT = int(std::ceil(t / dpr));
+    safeR = int(std::ceil(r / dpr));
+    safeB = int(std::ceil(b / dpr));
+#endif
+}
+
+// The canvas follows the shape of the window / phone: the width is always
+// 208 pixels, the height grows (240 .. 480) on tall screens, so phone and
+// desktop show the same tall play field.
+void GameWidget::layoutCanvas()
+{
+    if (width() <= 0 || height() <= 0) return;
+    updateSafeArea();
+    const int sw = width() - safeL - safeR;
+    const int sh = height() - safeT - safeB;
+    if (sw <= 0 || sh <= 0) return;
+    // a multiple of 16 keeps the centred menu screens on the 8-pixel tile grid
+    int h;
+    if (TOUCH_UI) {
+        h = int(double(sh) * W / sw) / (2 * TILE) * (2 * TILE);
+    } else {
+        // desktop: whole-number zoom (crisp pixels); the canvas takes all the
+        // height that zoom leaves
+        const int zoom = std::max(1, std::min(sw / W, sh / UI_H));
+        h = (sh / zoom) / (2 * TILE) * (2 * TILE);
+    }
+    if (h < UI_H)  h = UI_H;
+    if (h > MAX_H) h = MAX_H;
+    if (h != H) {
+        setCanvasHeight(h);
+        frame = QImage(W, H, QImage::Format_RGB32);
+        if (state == Ready) resetBallOnPaddle();
+        if (state == WorldMap) mapCam = clampd(mapCam, 0.0, double(MAP_H - mapViewH()));
+    }
+    update();
 }
 
 // ---------------------------------------------------------------------------
@@ -944,6 +1177,11 @@ void GameWidget::loadLevel(int lvl)
     for (int i = 0; i < MAX_BOLTS; ++i)    bolts[i].active = false;
     for (int i = 0; i < MAX_ZAPS; ++i)     zaps[i].active = false;
     for (int i = 0; i < MAX_POPUPS; ++i)   popups[i].active = false;
+    for (int i = 0; i < MAX_ROCKETS; ++i)  rockets[i].active = false;
+    levelBricks = bricksLeft;
+    midBarkDone = almostBarkDone = false;
+    barkTimer = 0.0;
+    barkCooldown = 0.0;
 
     // the final quest: Morvax himself
     boss.active = storyMode && Story::level(lvl).boss;
@@ -979,6 +1217,9 @@ void GameWidget::levelComplete()
     for (int i = 0; i < MAX_POWERUPS; ++i) powerups[i].active = false;
     for (int i = 0; i < MAX_LASERS; ++i)   lasers[i].active = false;
     for (int i = 0; i < MAX_BOLTS; ++i)    bolts[i].active = false;
+    for (int i = 0; i < MAX_ROCKETS; ++i)  rockets[i].active = false;
+    rocketsQueued = 0;
+    barkTimer = 0.0;
 
     if (storyMode) {
         // stars: 3 for a flawless clear, 2 if one life was lost, otherwise 1
@@ -994,7 +1235,7 @@ void GameWidget::levelComplete()
     }
 
     if (level >= NUM_LEVELS) {
-        state = Won;
+        enterOverlay(Won);
         endLock = 0.8;
         sound.play(SoundManager::SFX_WIN);
     } else {
@@ -1013,15 +1254,18 @@ void GameWidget::loseLife()
     for (int i = 0; i < MAX_POWERUPS; ++i) powerups[i].active = false;
     for (int i = 0; i < MAX_LASERS; ++i)   lasers[i].active = false;
     for (int i = 0; i < MAX_BOLTS; ++i)    bolts[i].active = false;
+    for (int i = 0; i < MAX_ROCKETS; ++i)  rockets[i].active = false;
 
     if (lives <= 0) {
-        state = GameOver;
+        enterOverlay(GameOver);
         endLock = 0.8;
         sound.play(SoundManager::SFX_GAME_OVER);
     } else {
         resetBallOnPaddle();
         state = Ready;
         sound.play(SoundManager::SFX_LIFE_LOST);
+        if (storyMode)                                // Pip cheers you on
+            bark(Story::PIP, PIP_LIFE_LOST[std::rand() % 4], 3.5, true);
     }
 }
 
@@ -1048,6 +1292,7 @@ void GameWidget::resetBallOnPaddle()
     b.y = PADDLE_Y - BALL_R;
     b.vx = 0.0;
     b.vy = 0.0;
+    for (int k = 0; k < BALL_TRAIL; ++k) { b.tx[k] = b.x; b.ty[k] = b.y; }
 }
 
 void GameWidget::resetEffects()
@@ -1062,6 +1307,11 @@ void GameWidget::resetEffects()
     reverseTimer = 0.0;
     darkTimer = 0.0;
     freezeTimer = 0.0;
+    doubleTimer = 0.0;
+    magnetTimer = 0.0;
+    seekerTimer = 0.0;
+    rocketsQueued = 0;
+    rocketDelay = 0.0;
     barrier = 0;
     laserCooldown = 0.0;
 }
@@ -1090,9 +1340,7 @@ void GameWidget::primaryAction()
     case GameOver:
     case Won:
         if (endLock > 0.0) break;                 // ignore button-mashing for a moment
-        if (storyMode)        startStoryLevel(level, false);   // retry, without the story again
-        else if (qualifies(score)) beginNameEntry();   // made the table: enter initials first
-        else                  newGame();
+        doOverlayAction(-1);                      // the highlighted button
         break;
     case LevelClear:
         if (storyMode) {
@@ -1110,20 +1358,136 @@ void GameWidget::primaryAction()
         fireLasers();       // does nothing unless the laser power-up is active
         break;
     case Paused:
-        togglePause();      // a tap resumes (there is no P key on a phone)
+        doOverlayAction(-1);                      // the highlighted button
         break;
     }
 }
 
 void GameWidget::togglePause()
 {
-    if (state == Playing) {
-        state = Paused;
+    if (state == Playing || state == Ready) {
+        enterOverlay(Paused);
         sound.play(SoundManager::SFX_PAUSE);
     } else if (state == Paused) {
-        state = Playing;
+        state = pausedFrom;
+        leftHeld = rightHeld = fireHeld = false;
+        clock.restart();
         sound.play(SoundManager::SFX_RESUME);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Pause / game-over screens: a column of buttons (tap, click, or arrows+ENTER)
+// ---------------------------------------------------------------------------
+
+void GameWidget::enterOverlay(State s)
+{
+    if (s == Paused) {
+        if (state == Paused) return;
+        pausedFrom = (state == Ready) ? Ready : Playing;
+    }
+    state = s;
+    overlaySel = 0;
+    leftHeld = rightHeld = fireHeld = false;
+}
+
+int GameWidget::overlayButtons(int acts[], QString labels[]) const
+{
+    int n = 0;
+    auto add = [&](int a, const char *t) { acts[n] = a; labels[n] = QString(t); ++n; };
+    if (state == Paused) {
+        add(ACT_RESUME, "RESUME");
+        add(ACT_RESTART, storyMode ? "RESTART LEVEL" : "RESTART");
+        if (storyMode) add(ACT_MAP, "WORLD MAP");
+        add(ACT_MENU, "MAIN MENU");
+    } else if (state == GameOver || state == Won) {
+        if (storyMode) {
+            add(ACT_RESTART, "TRY AGAIN");
+            add(ACT_MAP, "WORLD MAP");
+        } else if (qualifies(score)) {
+            add(ACT_SAVE, "SAVE SCORE");
+        } else {
+            add(ACT_RESTART, "PLAY AGAIN");
+        }
+        add(ACT_MENU, "MAIN MENU");
+    }
+    return n;
+}
+
+// which button is under this point of the 240-pixel overlay layout (-1 = none)
+int GameWidget::overlayButtonAt(double lx, double ly) const
+{
+    int acts[MAX_BUTTONS];
+    QString labels[MAX_BUTTONS];
+    const int n = overlayButtons(acts, labels);
+    for (int i = 0; i < n; ++i) {
+        const int y = BTN_Y0 + i * BTN_STEP;
+        if (lx >= (W - BTN_W) / 2 - 4 && lx < (W + BTN_W) / 2 + 4 && ly >= y - 3 && ly < y + BTN_H + 2)
+            return i;
+    }
+    return -1;
+}
+
+// act = -1: the highlighted button
+void GameWidget::doOverlayAction(int act)
+{
+    if (act < 0) {
+        int acts[MAX_BUTTONS];
+        QString labels[MAX_BUTTONS];
+        const int n = overlayButtons(acts, labels);
+        if (n == 0) return;
+        act = acts[overlaySel < n ? overlaySel : 0];
+    }
+    switch (act) {
+    case ACT_RESUME:
+        togglePause();
+        break;
+    case ACT_RESTART:
+        if (storyMode) startStoryLevel(level, false);  // without the story scene again
+        else           newGame();
+        break;
+    case ACT_MAP:
+        sound.play(SoundManager::SFX_RESUME);
+        openMap(level, false);
+        break;
+    case ACT_SAVE:
+        beginNameEntry();
+        break;
+    case ACT_MENU:
+    default:
+        // straight to the main menu (an arcade high score can still be
+        // saved with the SAVE SCORE button first)
+        sound.play(SoundManager::SFX_RESUME);
+        goMenu(storyMode ? MI_STORY : MI_ARCADE);
+        break;
+    }
+}
+
+void GameWidget::handleOverlayKey(QKeyEvent *e)
+{
+    int acts[MAX_BUTTONS];
+    QString labels[MAX_BUTTONS];
+    const int n = overlayButtons(acts, labels);
+    switch (e->key()) {
+    case Qt::Key_Up:
+    case Qt::Key_W:
+        overlaySel = (overlaySel + n - 1) % n;
+        sound.play(SoundManager::SFX_WALL);
+        break;
+    case Qt::Key_Down:
+    case Qt::Key_S:
+        overlaySel = (overlaySel + 1) % n;
+        sound.play(SoundManager::SFX_WALL);
+        break;
+    default:
+        break;
+    }
+}
+
+// the pause button in the top right corner (generous touch area)
+bool GameWidget::pauseButtonHit(double lx, double ly) const
+{
+    return (state == Playing || state == Ready) && lx >= PAUSE_BTN_X - 14 && ly < HUD_H + 10;
 }
 
 // ---------------------------------------------------------------------------
@@ -1407,8 +1771,17 @@ void GameWidget::tick()
         }
     }
 
-    if (state == WorldMap)                            // the map camera glides to the selection
-        mapCam += (mapCamTarget(mapSel) - mapCam) * clampd(dt * 6.0, 0.0, 1.0);
+    if (state == WorldMap) {
+        const double maxCam = double(MAP_H - mapViewH());
+        if (mapFollow) {                              // the camera glides to the selection
+            mapCam += (mapCamTarget(mapSel) - mapCam) * clampd(dt * 6.0, 0.0, 1.0);
+        } else if (!pressActive && std::fabs(mapVel) > 1.0) {
+            mapCam += mapVel * dt;                    // a swipe keeps gliding, then slows down
+            mapVel *= std::exp(-4.0 * dt);
+            if (mapCam <= 0.0 || mapCam >= maxCam) mapVel = 0.0;
+        }
+        mapCam = clampd(mapCam, 0.0, maxCam);
+    }
 
     if (state == Scene) {                             // typewriter text
         const int before = int(sceneChars);
@@ -1463,7 +1836,23 @@ void GameWidget::tick()
         if (reverseTimer > 0.0)  reverseTimer = std::fmax(0.0, reverseTimer - dt);
         if (darkTimer > 0.0)     darkTimer = std::fmax(0.0, darkTimer - dt);
         if (freezeTimer > 0.0)   freezeTimer = std::fmax(0.0, freezeTimer - dt);
+        if (doubleTimer > 0.0)   doubleTimer = std::fmax(0.0, doubleTimer - dt);
+        if (magnetTimer > 0.0)   magnetTimer = std::fmax(0.0, magnetTimer - dt);
+        if (seekerTimer > 0.0)   seekerTimer = std::fmax(0.0, seekerTimer - dt);
         if (laserCooldown > 0.0) laserCooldown = std::fmax(0.0, laserCooldown - dt);
+        if (barkTimer > 0.0)     barkTimer = std::fmax(0.0, barkTimer - dt);
+        if (barkCooldown > 0.0)  barkCooldown = std::fmax(0.0, barkCooldown - dt);
+
+        // MISSILES: the rockets leave the paddle one after another
+        if (rocketsQueued > 0) {
+            rocketDelay -= dt;
+            if (rocketDelay <= 0.0) {
+                static const double off[3] = { 0.0, -0.33, 0.33 };
+                spawnRocket(paddleX + off[rocketsQueued % 3] * paddleW);
+                --rocketsQueued;
+                rocketDelay = 0.2;
+            }
+        }
 
         if (fireHeld) fireLasers();
 
@@ -1478,6 +1867,7 @@ void GameWidget::tick()
         updateLasers(dt);
         updatePowerUps(dt);
     }
+    if (state == Playing) updateRockets(dt);
     if (state == Playing) updateBolts(dt);
     if (state == Playing) updateBoss(dt);
 
@@ -1545,14 +1935,22 @@ void GameWidget::updateBalls(double dt)
             b.stuckOffset = clampd(b.stuckOffset, -paddleW / 2.0, paddleW / 2.0);
             b.x = paddleX + b.stuckOffset;
             b.y = PADDLE_Y - BALL_R;
+            for (int k = 0; k < BALL_TRAIL; ++k) { b.tx[k] = b.x; b.ty[k] = b.y; }
             continue;
         }
+
+        // trail: where the ball was over the last few frames
+        for (int k = BALL_TRAIL - 1; k > 0; --k) { b.tx[k] = b.tx[k - 1]; b.ty[k] = b.ty[k - 1]; }
+        b.tx[0] = b.x;
+        b.ty[0] = b.y;
 
         // Keep the ball at the current speed (handles slow-motion / level speed-up)
         double len = std::sqrt(b.vx * b.vx + b.vy * b.vy);
         if (len < 1e-6) { b.vx = 0.0; b.vy = -spd; len = spd; }
         b.vx *= spd / len;
         b.vy *= spd / len;
+
+        if (seekerTimer > 0.0) seekTarget(b, dt);     // SEEKER: curve towards a brick
 
         // Never let the ball travel almost horizontally
         const double minVy = spd * 0.25;
@@ -1679,6 +2077,8 @@ void GameWidget::updateBalls(double dt)
 
         if (b.active && fireTimer > 0.0 && rnd() < 0.6)   // flame trail
             spawnParticles(b.x, b.y, QColor::fromHsv(int(rnd() * 40), 230, 255), 1);
+        else if (b.active && seekerTimer > 0.0 && rnd() < 0.3)
+            spawnParticles(b.x, b.y, powerColor(PU_SEEKER), 1);
     }
 
     if (state == Playing && activeBallCount() == 0 && !boss.dying)
@@ -1701,8 +2101,8 @@ void GameWidget::hitBrick(int r, int c, int damage)
         br.hp -= damage;
         if (br.hp <= 0) {
             br.alive = false;
-            score += 100;
-            spawnPopup(cx, cy, 100);
+            score += scorePoints(100);
+            spawnPopup(cx, cy, scorePoints(100));
             spawnParticles(cx, cy, HEART_PINK, 30);
             grantLife();
             if (score > highScore) highScore = score;
@@ -1716,22 +2116,49 @@ void GameWidget::hitBrick(int r, int c, int damage)
     int mult = 1 + combo / 4;
     if (mult > 5) mult = 5;
 
+    // combo milestones: a cheer, a flash and a bonus
+    if (combo == 10 || combo == 20 || combo == 30 || combo == 50) {
+        static const char *const words[4] = { "GREAT COMBO!", "AMAZING!", "UNSTOPPABLE!", "LEGENDARY!" };
+        const int k = combo == 10 ? 0 : (combo == 20 ? 1 : (combo == 30 ? 2 : 3));
+        const int bonus = scorePoints(100 * (k + 1));
+        score += bonus;
+        spawnPopup(cx, cy - 10, bonus);
+        showMessage(words[k], 1.6, QColor::fromHsv(50 + k * 60, 160, 255));
+        sound.play(SoundManager::SFX_STAR);
+        flashTimer = std::fmax(flashTimer, 0.06);
+        if (storyMode && k >= 1) bark(Story::PIP, PIP_COMBO[std::rand() % 3], 3.0);
+    }
+
     if (br.hp <= 0) {
         br.alive = false;
         --bricksLeft;
         ++bricksBroken;
-        const int points = 10 * br.maxHp * mult;
+        const int points = scorePoints(10 * br.maxHp * mult);
         score += points;
         spawnPopup(cx, cy - 4, points);
         sound.play(SoundManager::SFX_BRICK_BREAK_1 + (mult - 1));   // higher combo = higher note
         spawnParticles(cx, cy, col, 14);
-        const int dropPct = storyMode ? Story::level(level).dropPct : 18;
+        // a few more capsules than before: power-ups make it fun
+        const int dropPct = storyMode ? Story::level(level).dropPct + 6 : 24;
         if (std::rand() % 100 < dropPct)
             spawnPowerUp(cx, cy, rollPowerType());
         if (br.bomb)
             explodeBrick(r, c);
+
+        // the story goes on while you play
+        if (storyMode && !isBossLevel() && levelBricks > 0 && bricksLeft > 0) {
+            if (!midBarkDone && bricksLeft * 2 <= levelBricks) {
+                midBarkDone = true;
+                const Story::Page &mid = Story::midLine(level);
+                if (mid.text) bark(mid.speaker, QString(mid.text), 4.5, true);
+            } else if (!almostBarkDone && bricksLeft <= 3 && levelBricks >= 10) {
+                almostBarkDone = true;
+                bark(Story::PIP, bricksLeft == 1 ? "ONE MORE! YOU CAN DO IT!"
+                                                 : "JUST A FEW LEFT! I CAN SEE THE LIGHT!", 3.0);
+            }
+        }
     } else {
-        score += 5 * mult;
+        score += scorePoints(5 * mult);
         sound.play(SoundManager::SFX_BRICK_HIT);
         spawnParticles(cx, cy, col, 4);
     }
@@ -1813,6 +2240,7 @@ void GameWidget::spawnBall(double x, double y, double vx, double vy)
             balls[i].y = y;
             balls[i].vx = vx;
             balls[i].vy = vy;
+            for (int k = 0; k < BALL_TRAIL; ++k) { balls[i].tx[k] = x; balls[i].ty[k] = y; }
             return;
         }
     }
@@ -1827,15 +2255,18 @@ int GameWidget::rollPowerType() const
         const int kinds = (storyMode && Story::chapterOf(level) == 0) ? 3 : 4;
         return PD_TINY + std::rand() % kinds;
     }
-    const int roll = std::rand() % 100;
-    if (roll < 18) return PU_WIDE;
-    if (roll < 32) return PU_SLOW;
-    if (roll < 50) return PU_MULTI;
-    if (roll < 62) return PU_LASER;
-    if (roll < 72) return PU_STICKY;
-    if (roll < 82) return PU_FIRE;
-    if (roll < 92) return PU_BARRIER;
-    return PU_ZAP;
+    if (std::rand() % 100 < 3) return PU_LIFE;        // rare treat
+    static const int table[12][2] = {
+        { PU_WIDE, 14 }, { PU_SLOW, 9 },  { PU_MULTI, 14 },  { PU_LASER, 10 },
+        { PU_STICKY, 7 }, { PU_FIRE, 8 }, { PU_BARRIER, 8 }, { PU_ZAP, 7 },
+        { PU_DOUBLE, 7 }, { PU_MAGNET, 6 }, { PU_SEEKER, 6 }, { PU_MISSILE, 4 }
+    };                                                // weights add up to 100
+    int roll = std::rand() % 100;
+    for (int i = 0; i < 12; ++i) {
+        if (roll < table[i][1]) return table[i][0];
+        roll -= table[i][1];
+    }
+    return PU_WIDE;
 }
 
 void GameWidget::spawnPowerUp(double x, double y, int type)
@@ -1921,6 +2352,27 @@ void GameWidget::applyPowerUp(int type)
         zapBricks();
         showMessage("ZAP!", 1.2, powerColor(PU_ZAP));
         break;
+    case PU_DOUBLE:
+        doubleTimer = 12.0;
+        showMessage("X2 SCORE!", 1.5, powerColor(PU_DOUBLE));
+        break;
+    case PU_MAGNET:
+        magnetTimer = 12.0;
+        showMessage("MAGNET", 1.5, powerColor(PU_MAGNET).lighter(130));
+        break;
+    case PU_SEEKER:
+        seekerTimer = 9.0;
+        showMessage("SEEKER BALLS", 1.5, powerColor(PU_SEEKER));
+        break;
+    case PU_MISSILE:
+        rocketsQueued += 3;
+        if (rocketsQueued > 9) rocketsQueued = 9;
+        rocketDelay = 0.0;
+        showMessage("MISSILES!", 1.5, powerColor(PU_MISSILE).lighter(120));
+        break;
+    case PU_LIFE:
+        grantLife();
+        break;
     case PD_TINY:
         tinyTimer = 10.0;
         wideTimer = 0.0;
@@ -1997,6 +2449,125 @@ void GameWidget::spawnPopup(double x, double y, int value)
     }
 }
 
+// all points go through here: the X2 SCORE power-up doubles them
+int GameWidget::scorePoints(int pts) const
+{
+    return doubleTimer > 0.0 ? pts * 2 : pts;
+}
+
+// a line of in-game dialogue; unless forced, it waits its turn
+void GameWidget::bark(int speaker, const QString &text, double seconds, bool force)
+{
+    if (!force && (barkTimer > 0.0 || barkCooldown > 0.0)) return;
+    barkSpeaker = speaker;
+    barkText = text;
+    barkTimer = seconds;
+    barkCooldown = seconds + 4.0;                     // not too chatty
+}
+
+// SEEKER: the ball turns (at most ~130 degrees a second) towards the
+// nearest breakable brick, or towards Morvax
+void GameWidget::seekTarget(Ball &b, double dt)
+{
+    double best = 1e18, tx = 0.0, ty = 0.0;
+    bool found = false;
+    for (int r = 0; r < ROWS; ++r) {
+        for (int c = 0; c < COLS; ++c) {
+            const Brick &br = bricks[r][c];
+            if (!br.alive || br.solid) continue;
+            const double x = brickLeft(c) + BRICK_W / 2.0, y = brickTop(r) + BRICK_H / 2.0;
+            const double d = (x - b.x) * (x - b.x) + (y - b.y) * (y - b.y);
+            if (d < best) { best = d; tx = x; ty = y; found = true; }
+        }
+    }
+    if (boss.active && !boss.dying) {
+        const double x = boss.x + BOSS_W / 2.0, y = boss.y + BOSS_H / 2.0;
+        const double d = (x - b.x) * (x - b.x) + (y - b.y) * (y - b.y);
+        if (d < best) { tx = x; ty = y; found = true; }
+    }
+    if (!found || ty > b.y) return;                   // only steers on the way up
+    const double want = std::atan2(ty - b.y, tx - b.x);
+    const double have = std::atan2(b.vy, b.vx);
+    double diff = want - have;
+    while (diff > 3.14159265358979)  diff -= 2.0 * 3.14159265358979;
+    while (diff < -3.14159265358979) diff += 2.0 * 3.14159265358979;
+    const double turn = clampd(diff, -2.3 * dt, 2.3 * dt);
+    const double cs = std::cos(turn), sn = std::sin(turn);
+    const double vx = b.vx * cs - b.vy * sn;
+    const double vy = b.vx * sn + b.vy * cs;
+    b.vx = vx;
+    b.vy = vy;
+}
+
+void GameWidget::spawnRocket(double x)
+{
+    for (int i = 0; i < MAX_ROCKETS; ++i) {
+        if (rockets[i].active) continue;
+        rockets[i].active = true;
+        rockets[i].x = clampd(x, LEFT + 3.0, RIGHT - 3.0);
+        rockets[i].y = PADDLE_Y - 4.0;
+        rockets[i].vy = 60.0;
+        sound.play(SoundManager::SFX_LAUNCH);
+        return;
+    }
+}
+
+// a rocket explodes: the brick it hit and its neighbours take 2 damage
+void GameWidget::rocketBlast(double x, double y, int r, int c)
+{
+    spawnParticles(x, y, QColor(255, 200, 80), 18);
+    spawnParticles(x, y, QColor(255, 90, 40), 12);
+    sound.play(SoundManager::SFX_EXPLODE);
+    shakeTimer = std::fmax(shakeTimer, 0.15);
+    if (r < 0) return;
+    for (int dr = -1; dr <= 1; ++dr) {
+        for (int dc = -1; dc <= 1; ++dc) {
+            const int nr = r + dr, nc = c + dc;
+            if (nr < 0 || nr >= ROWS || nc < 0 || nc >= COLS) continue;
+            if (!bricks[nr][nc].alive || bricks[nr][nc].solid) continue;
+            hitBrick(nr, nc, 2);
+            if (state != Playing) return;             // that was the last brick
+        }
+    }
+}
+
+void GameWidget::updateRockets(double dt)
+{
+    for (int i = 0; i < MAX_ROCKETS; ++i) {
+        Rocket &k = rockets[i];
+        if (!k.active) continue;
+        k.vy = std::fmin(k.vy + 420.0 * dt, 260.0);   // speeds up as it climbs
+        k.y -= k.vy * dt;
+        if (rnd() < 0.7)                              // smoke
+            spawnParticles(k.x, k.y + 5, QColor(150, 150, 165), 1);
+
+        if (k.y < TOP + 2) {                          // hits the top wall
+            k.active = false;
+            rocketBlast(k.x, TOP + 2, -1, -1);
+            continue;
+        }
+        if (boss.active && !boss.dying && k.x >= boss.x && k.x < boss.x + BOSS_W
+                && k.y >= boss.y && k.y < boss.y + BOSS_H) {
+            k.active = false;
+            rocketBlast(k.x, k.y, -1, -1);
+            bossHit(3);
+            if (state != Playing) return;
+            continue;
+        }
+        for (int r = 0; r < ROWS && k.active; ++r) {
+            for (int c = 0; c < COLS && k.active; ++c) {
+                if (!bricks[r][c].alive || !ghostSolid(r, c)) continue;
+                if (k.x >= brickLeft(c) - 1 && k.x < brickLeft(c) + BRICK_W + 1
+                        && k.y >= brickTop(r) && k.y < brickTop(r) + BRICK_H) {
+                    k.active = false;
+                    rocketBlast(k.x, k.y, r, c);
+                }
+            }
+        }
+        if (state != Playing) return;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The final boss: Morvax drifts along the top, throws shadow bolts (they
 // freeze the paddle) and curses, and rebuilds his shield as he gets angry.
@@ -2059,9 +2630,9 @@ void GameWidget::bossHit(int damage)
     if (!boss.active || boss.dying) return;
     boss.hp -= damage;
     boss.hitFlash = 0.15;
-    score += 50 * damage;
+    score += scorePoints(50 * damage);
     if (score > highScore) highScore = score;
-    spawnPopup(boss.x + BOSS_W / 2.0, boss.y + 2, 50 * damage);
+    spawnPopup(boss.x + BOSS_W / 2.0, boss.y + 2, scorePoints(50 * damage));
     spawnParticles(boss.x + BOSS_W / 2.0, boss.y + BOSS_H, QColor(180, 90, 255), 10);
     sound.play(SoundManager::SFX_BOSS_HIT);
     shakeTimer = std::fmax(shakeTimer, 0.1);
@@ -2073,7 +2644,10 @@ void GameWidget::bossHit(int damage)
         for (int i = 0; i < MAX_BALLS; ++i)    balls[i].active = false;
         for (int i = 0; i < MAX_BOLTS; ++i)    bolts[i].active = false;
         for (int i = 0; i < MAX_POWERUPS; ++i) powerups[i].active = false;
+        for (int i = 0; i < MAX_ROCKETS; ++i)  rockets[i].active = false;
+        rocketsQueued = 0;
         showMessage("MORVAX FALLS!", 2.5, QColor(255, 220, 90));
+        bark(Story::MORVAX, "NO... NOT THE LIGHT... NOT AGAIN...", 2.5, true);
         return;
     }
 
@@ -2082,6 +2656,12 @@ void GameWidget::bossHit(int damage)
         boss.phase = phase;
         flashTimer = 0.15;
         showMessage(phase == 1 ? "MORVAX IS ANGRY!" : "MORVAX IS FURIOUS!", 2.0, QColor(220, 120, 255));
+        if (phase == 1) {
+            const Story::Page &mid = Story::midLine(level);
+            if (mid.text) bark(mid.speaker, QString(mid.text), 4.0, true);
+        } else {
+            bark(Story::PIP, "HE'S WEAKENING! HIS SHIELD IS BACK - BREAK THROUGH!", 4.0, true);
+        }
         // he rebuilds his shield wall, tougher each time
         for (int c = 2; c < COLS - 2; ++c) {
             Brick &b = bricks[SHIELD_ROW][c];
@@ -2138,6 +2718,15 @@ void GameWidget::updatePowerUps(double dt)
         PowerUp &pu = powerups[i];
         if (!pu.active) continue;
         pu.y += 70.0 * dt;
+        if (magnetTimer > 0.0 && pu.y > TOP + 20) {
+            // MAGNET: gifts are pulled to the paddle, curses pushed away
+            const double dx = paddleX - pu.x;
+            if (!isCurse(pu.type))
+                pu.x += clampd(dx, -110.0 * dt, 110.0 * dt);
+            else
+                pu.x -= (dx > 0.0 ? 45.0 : -45.0) * dt;
+            pu.x = clampd(pu.x, LEFT + 7.0, RIGHT - 7.0);
+        }
 
         if (pu.y > H + 10) {
             pu.active = false;
@@ -2151,11 +2740,16 @@ void GameWidget::updatePowerUps(double dt)
                 sound.play(SoundManager::SFX_CURSE);
                 shakeTimer = std::fmax(shakeTimer, 0.15);
                 spawnParticles(pu.x, PADDLE_Y, QColor(255, 60, 60), 12);
+                if (storyMode && rnd() < 0.6)
+                    bark(Story::MORVAX, MORVAX_CURSE[std::rand() % 4], 3.0);
             } else {
-                score += 50;
+                score += scorePoints(50);
                 if (score > highScore) highScore = score;
-                spawnPopup(pu.x, PADDLE_Y - 6, 50);
+                spawnPopup(pu.x, PADDLE_Y - 6, scorePoints(50));
                 sound.play(SoundManager::SFX_POWERUP);
+                spawnParticles(pu.x, PADDLE_Y, powerColor(pu.type), 10);
+                if (storyMode && rnd() < 0.25)
+                    bark(Story::PIP, PIP_POWER[std::rand() % 4], 2.5);
             }
             applyPowerUp(pu.type);
         }
@@ -2254,16 +2848,17 @@ QColor GameWidget::brickColor(int r, int c) const
 // (at 5x or more the uneven pixels cannot be seen), so there are no borders.
 double GameWidget::viewScale() const
 {
-    const double sx = double(width()) / W;
-    const double sy = double(height()) / H;
+    const double sx = double(width() - safeL - safeR) / W;
+    const double sy = double(height() - safeT - safeB) / H;
     const double s = sx < sy ? sx : sy;
     if (TOUCH_UI) return s;
     const double whole = std::floor(s);
     return whole < 1.0 ? 1.0 : whole;
 }
 
-double GameWidget::viewOffsetX() const { return (width()  - W * viewScale()) / 2.0; }
-double GameWidget::viewOffsetY() const { return (height() - H * viewScale()) / 2.0; }
+// the canvas sits in the middle of the safe part of the screen
+double GameWidget::viewOffsetX() const { return safeL + (width()  - safeL - safeR - W * viewScale()) / 2.0; }
+double GameWidget::viewOffsetY() const { return safeT + (height() - safeT - safeB - H * viewScale()) / 2.0; }
 
 double GameWidget::toLogicalX(double widgetX) const
 {
@@ -2275,19 +2870,11 @@ double GameWidget::toLogicalY(double widgetY) const
     return (widgetY - viewOffsetY()) / viewScale();
 }
 
-// Android: make the canvas as tall as the phone's shape allows
+// Android: the canvas follows the phone's shape (see layoutCanvas)
 void GameWidget::resizeEvent(QResizeEvent *e)
 {
     QWidget::resizeEvent(e);
-    if (!TOUCH_UI || width() <= 0) return;
-    // a multiple of 16 keeps the centred menu screens on the 8-pixel tile grid
-    int h = int(double(height()) * W / width()) / (2 * TILE) * (2 * TILE);
-    if (h < UI_H)  h = UI_H;
-    if (h > MAX_H) h = MAX_H;
-    if (h == H) return;
-    setCanvasHeight(h);
-    frame = QImage(W, H, QImage::Format_RGB32);
-    if (state == Ready) resetBallOnPaddle();
+    layoutCanvas();
 }
 
 // ---------------------------------------------------------------------------
@@ -2443,9 +3030,9 @@ void GameWidget::handleBackKey()
     case EnterName:  goMenu(0);                     break;
     case WorldMap:   goMenu(MI_STORY);              break;
     case Scene:      skipScene();                   break;
-    case Playing:    togglePause();                 break;
-    case Paused:
-    case Ready:      finishRun();                   break;
+    case Playing:
+    case Ready:      togglePause();                 break;   // pause menu: RESUME / MAP / MAIN MENU
+    case Paused:     finishRun();                   break;
     case Ending:
     case LevelClear: primaryAction();               break;
     case GameOver:
@@ -2521,6 +3108,7 @@ void GameWidget::handleMapKey(QKeyEvent *e)
     default:
         return;
     }
+    mapFollow = true;
     if (sel != mapSel) {
         mapSel = sel;
         messageTimer = 0.0;
@@ -2567,6 +3155,13 @@ void GameWidget::keyPressEvent(QKeyEvent *e)
             primaryAction();
         return;
     }
+    if (state == Paused || state == GameOver || state == Won) {
+        const int k = e->key();
+        if (k == Qt::Key_Up || k == Qt::Key_Down || k == Qt::Key_W || k == Qt::Key_S) {
+            handleOverlayKey(e);
+            return;
+        }
+    }
 
     switch (e->key()) {
     case Qt::Key_Left:
@@ -2590,8 +3185,7 @@ void GameWidget::keyPressEvent(QKeyEvent *e)
         break;
     case Qt::Key_Escape:
         if (e->isAutoRepeat()) break;
-        if (state == Playing || state == Paused) togglePause();
-        else if (state == Ready) finishRun();
+        if (state == Playing || state == Paused || state == Ready) togglePause();
         else if ((state == GameOver || state == Won) && endLock <= 0.0) finishRun();
         else if (state == LevelClear && storyMode) primaryAction();
         break;
@@ -2654,6 +3248,29 @@ void GameWidget::mouseMoveEvent(QMouseEvent *e)
         }
         return;
     }
+    if (state == WorldMap) {                           // drag / swipe scrolls the map
+        if (!pressActive || !(e->buttons() & Qt::LeftButton)) return;
+        const double ly = toLogicalY(mouseYOf(e));
+        if (!dragging && (std::fabs(ly - pressY) > 4.0 || std::fabs(lx - pressX) > 4.0))
+            dragging = true;
+        if (dragging) {
+            mapFollow = false;
+            const double dt = std::fmax(dragClock.restart() / 1000.0, 0.001);
+            const double v = -(ly - lastDragY) / dt;     // map pixels per second
+            mapVel = 0.6 * mapVel + 0.4 * clampd(v, -1500.0, 1500.0);
+            lastDragY = ly;
+            mapCam = clampd(pressCam - (ly - pressY), 0.0, double(MAP_H - mapViewH()));
+        }
+        return;
+    }
+    if (state == Paused || state == GameOver || state == Won) {   // hover highlights a button
+        const int b = overlayButtonAt(lx, toLogicalY(mouseYOf(e)) - uiOffsetY());
+        if (b >= 0 && b != overlaySel) {
+            overlaySel = b;
+            sound.play(SoundManager::SFX_WALL);
+        }
+        return;
+    }
     if ((state == Ready || state == Playing) && freezeTimer <= 0.0) {
         const double x = reverseTimer > 0.0 ? W - lx : lx;   // curse: mirrored
         paddleX = clampd(x, LEFT + paddleW / 2.0, RIGHT - paddleW / 2.0);
@@ -2679,25 +3296,91 @@ void GameWidget::mousePressEvent(QMouseEvent *e)
         sound.play(SoundManager::SFX_WALL);
         return;
     }
-    if (state == WorldMap) {                           // click a level: select, click again: play
-        const int n = mapNodeAt(toLogicalX(mouseXOf(e)), toLogicalY(mouseYOf(e)));
-        if (n < 1) return;
-        if (n == mapSel) {
-            playSelected();
-        } else {
-            mapSel = n;
-            messageTimer = 0.0;
-            sound.play(SoundManager::SFX_WALL);
-        }
+    if (state == WorldMap) {                           // a tap or a drag: decided on release
+        pressActive = true;
+        dragging = false;
+        pressX = toLogicalX(mouseXOf(e));
+        pressY = lastDragY = toLogicalY(mouseYOf(e));
+        pressCam = mapCam;
+        mapVel = 0.0;
+        dragClock.restart();
+        return;
+    }
+    if (state == Paused || state == GameOver || state == Won) {
+        const double lx = toLogicalX(mouseXOf(e));
+        const double ly = toLogicalY(mouseYOf(e)) - uiOffsetY();
+        const int b = overlayButtonAt(lx, ly);
+        if (b < 0 || (state != Paused && endLock > 0.0)) return;
+        int acts[MAX_BUTTONS];
+        QString labels[MAX_BUTTONS];
+        overlayButtons(acts, labels);
+        overlaySel = b;
+        doOverlayAction(acts[b]);
+        return;
+    }
+    if (pauseButtonHit(toLogicalX(mouseXOf(e)), toLogicalY(mouseYOf(e)))) {
+        togglePause();
         return;
     }
     primaryAction();
 }
 
+void GameWidget::mouseReleaseEvent(QMouseEvent *e)
+{
+    if (state == WorldMap && pressActive) {
+        pressActive = false;
+        if (!dragging) {
+            mapTap(toLogicalX(mouseXOf(e)), toLogicalY(mouseYOf(e)));
+        } else if (dragClock.elapsed() > 80) {
+            mapVel = 0.0;                              // the finger stopped before letting go
+        }
+        dragging = false;
+        return;
+    }
+    QWidget::mouseReleaseEvent(e);
+}
+
+void GameWidget::wheelEvent(QWheelEvent *e)
+{
+    if (state == WorldMap) {
+        mapFollow = false;
+        mapVel = 0.0;
+        mapCam = clampd(mapCam - e->angleDelta().y() / 120.0 * 30.0, 0.0, double(MAP_H - mapViewH()));
+        e->accept();
+        return;
+    }
+    QWidget::wheelEvent(e);
+}
+
+// world map: tap a level to select it, tap it again (or the panel) to play;
+// the "< MENU" box in the top left corner goes back to the main menu
+void GameWidget::mapTap(double lx, double ly)
+{
+    if (ly < HUD_H && lx < 34) {
+        sound.play(SoundManager::SFX_RESUME);
+        goMenu(MI_STORY);
+        return;
+    }
+    if (ly >= mapPanelY()) {
+        playSelected();
+        return;
+    }
+    const int n = mapNodeAt(lx, ly);
+    if (n < 1) return;
+    mapFollow = true;
+    if (n == mapSel) {
+        playSelected();
+    } else {
+        mapSel = n;
+        messageTimer = 0.0;
+        sound.play(SoundManager::SFX_WALL);
+    }
+}
+
 void GameWidget::focusOutEvent(QFocusEvent *e)
 {
     leftHeld = rightHeld = fireHeld = false;
-    if (state == Playing) state = Paused;
+    if (state == Playing) enterOverlay(Paused);
     QWidget::focusOutEvent(e);
 }
 
@@ -2713,9 +3396,19 @@ void GameWidget::drawHud(QPainter &p)
     drawText(p, QString("SCORE ") + QString::number(score), 4, 2, 1, QColor(255, 255, 255));
     drawText(p, QString("BEST ") + QString::number(best), 84, 2, 1, QColor(150, 160, 190));
 
-    // lives as pixel hearts (right side)
+    // pause button (top right): tap it for RESUME / RESTART / MAP / MAIN MENU
+    {
+        const bool down = state == Paused;
+        const QColor rim = down ? QColor(255, 220, 90) : QColor(120, 130, 170);
+        p.fillRect(PAUSE_BTN_X, 1, 13, 13, rim);
+        p.fillRect(PAUSE_BTN_X + 1, 2, 11, 11, QColor(24, 28, 60));
+        p.fillRect(PAUSE_BTN_X + 4, 4, 2, 7, QColor(255, 255, 255));
+        p.fillRect(PAUSE_BTN_X + 7, 4, 2, 7, QColor(255, 255, 255));
+    }
+
+    // lives as pixel hearts (right side, left of the pause button)
     for (int i = 0; i < lives; ++i)
-        drawHeart(p, W - 11 - i * 9, 2);
+        drawHeart(p, PAUSE_BTN_X - 10 - i * 9, 2);
 
     drawText(p, QString("LV ") + QString::number(level) + "/"
                 + QString::number(storyMode ? int(Story::LEVELS) : NUM_LEVELS),
@@ -2728,29 +3421,82 @@ void GameWidget::drawHud(QPainter &p)
 
     // active power-ups and curses: letter + seconds left (barrier: charges left)
     struct Fx { double t; int type; };
-    const Fx fx[10] = {
+    const Fx fx[13] = {
+        { doubleTimer,  PU_DOUBLE },
         { wideTimer,    PU_WIDE },
         { slowTimer,    PU_SLOW },
         { laserTimer,   PU_LASER },
         { stickyTimer,  PU_STICKY },
         { fireTimer,    PU_FIRE },
+        { seekerTimer,  PU_SEEKER },
+        { magnetTimer,  PU_MAGNET },
         { double(barrier), PU_BARRIER },
         { tinyTimer,    PD_TINY },
         { fastTimer,    PD_FAST },
         { reverseTimer, PD_REVERSE },
         { darkTimer,    PD_DARK }
     };
-    int ex = 70;
-    const int exMax = sound.isMuted() ? 172 : 194;
-    for (int i = 0; i < 10 && ex + 11 <= exMax; ++i) {
+    int ex = 66;
+    const int exMax = sound.isMuted() ? PAUSE_BTN_X - 20 : PAUSE_BTN_X - 2;
+    for (int i = 0; i < 13 && ex + 11 <= exMax; ++i) {
         if (fx[i].t <= 0.0) continue;
         drawText(p, QString(QChar(powerLetter(fx[i].type))) + QString::number(int(std::ceil(fx[i].t))),
                  ex, 9, 1, powerColor(fx[i].type));
-        ex += 17;
+        ex += 16;
     }
 
     if (sound.isMuted())
-        drawText(p, "MUTE", W - 19, 9, 1, QColor(255, 110, 110));
+        drawText(p, "MUTE", PAUSE_BTN_X - 18, 9, 1, QColor(255, 110, 110));
+}
+
+// a speech bubble near the bottom: Pip, the Elder or Morvax talking mid-game
+void GameWidget::drawBark(QPainter &p)
+{
+    if (barkTimer <= 0.0 || barkText.isEmpty()) return;
+    QString lines[3];
+    const int n = wrapText(barkText, 40, lines, 3);
+    const int bh = 8 + n * 7 > 20 ? 8 + n * 7 : 20;
+    const int bx = LEFT + 2, bw = RIGHT - LEFT - 4;
+    const int by = int(PADDLE_Y) - 20 - bh;
+    const QColor acc = barkSpeaker == Story::MORVAX ? QColor(200, 90, 255)
+                     : (barkSpeaker == Story::ELDER ? QColor(110, 210, 120) : QColor(255, 220, 90));
+    p.fillRect(bx, by, bw, bh, QColor(8, 10, 26, 205));
+    p.fillRect(bx, by, bw, 1, acc);
+    p.fillRect(bx, by + bh - 1, bw, 1, acc.darker(200));
+    const int talk = int(animTime * 8.0) % 2;
+    p.fillRect(bx + 3, by + 3, 14, 14, acc.darker(250));
+    drawPortrait(p, barkSpeaker, bx + 4, by + 4 - talk, 1);
+    for (int i = 0; i < n; ++i)
+        drawText(p, lines[i], bx + 21, by + 4 + i * 7, 1,
+                 barkSpeaker == Story::MORVAX ? QColor(230, 190, 255) : QColor(255, 255, 255));
+}
+
+// dimmed play field, a title, two lines of info and a column of buttons
+void GameWidget::drawOverlayScreen(QPainter &p, const QString &title, const QColor &titleCol,
+                                   const QString &l1, const QString &l2, const QColor &l2Col)
+{
+    dimScreen(p);
+    drawTextCentered(p, title, 54, 3, titleCol);
+    drawTextCentered(p, l1, 80, 2, QColor(255, 255, 255));
+    drawTextCentered(p, l2, 96, 1, l2Col);
+
+    int acts[MAX_BUTTONS];
+    QString labels[MAX_BUTTONS];
+    const int n = overlayButtons(acts, labels);
+    const bool locked = state != Paused && endLock > 0.0;
+    for (int i = 0; i < n; ++i) {
+        const int x = (W - BTN_W) / 2, y = BTN_Y0 + i * BTN_STEP;
+        const bool sel = i == overlaySel && !locked;
+        p.fillRect(x, y - 2, BTN_W, BTN_H + 2, sel ? QColor(40, 52, 130) : QColor(18, 22, 50));
+        p.fillRect(x, y - 2, BTN_W, 1, sel ? QColor(255, 220, 90) : QColor(90, 110, 220));
+        p.fillRect(x, y + BTN_H - 1, BTN_W, 1, sel ? QColor(200, 160, 50) : QColor(40, 50, 120));
+        p.fillRect(x, y - 2, 1, BTN_H + 2, sel ? QColor(255, 220, 90) : QColor(60, 75, 170));
+        p.fillRect(x + BTN_W - 1, y - 2, 1, BTN_H + 2, sel ? QColor(255, 220, 90) : QColor(60, 75, 170));
+        drawTextCentered(p, labels[i], y + 1, 2,
+                         locked ? QColor(110, 120, 150) : (sel ? QColor(255, 220, 90) : QColor(220, 225, 245)));
+    }
+    if (!TOUCH_UI)
+        drawTextCentered(p, "UP/DOWN + ENTER, OR CLICK", BTN_Y0 + n * BTN_STEP + 4, 1, QColor(120, 130, 170));
 }
 
 // the screens designed for 240 pixels: menu, help, scores, name entry, story, ending
@@ -2811,6 +3557,14 @@ void GameWidget::renderFrame()
     // paddle
     drawPaddle(p, paddleX, paddleW, int(PADDLE_Y), laserTimer > 0.0, stickyTimer > 0.0,
                freezeTimer > 0.0);
+    if (magnetTimer > 0.0) {                          // magnet: red and blue poles, a pulse
+        const int pw = int(paddleW + 0.5) / 2 * 2, px = int(paddleX + 0.5) - pw / 2;
+        p.fillRect(px, int(PADDLE_Y) + 1, 3, 3, QColor(240, 70, 90));
+        p.fillRect(px + pw - 3, int(PADDLE_Y) + 1, 3, 3, QColor(80, 140, 255));
+        const int ring = int(animTime * 40.0) % 14;
+        p.fillRect(px + 2, int(PADDLE_Y) - 2 - ring, pw - 4, 1,
+                   QColor(240, 70, 90, 160 - ring * 10));
+    }
 
     // lasers
     for (int i = 0; i < MAX_LASERS; ++i) {
@@ -2828,13 +3582,41 @@ void GameWidget::renderFrame()
         p.fillRect(x, y, 1, 1, QColor(20, 5, 30));
     }
 
-    // balls (4 x 4 pixel squares); a fireball glows orange
+    // missiles: a small rocket with a flickering flame
+    for (int i = 0; i < MAX_ROCKETS; ++i) {
+        const Rocket &k = rockets[i];
+        if (!k.active) continue;
+        const int x = int(k.x) - 1, y = int(k.y);
+        p.fillRect(x, y - 3, 3, 6, QColor(200, 205, 225));
+        p.fillRect(x + 1, y - 4, 1, 1, QColor(255, 80, 80));
+        p.fillRect(x, y - 3, 3, 1, QColor(255, 80, 80));
+        p.fillRect(x - 1, y + 1, 1, 2, QColor(150, 155, 180));
+        p.fillRect(x + 3, y + 1, 1, 2, QColor(150, 155, 180));
+        p.fillRect(x + 1, y + 3, 1, 2 + int(animTime * 30.0) % 2, QColor(255, 200, 60));
+    }
+
+    // balls (4 x 4 pixel squares) with a short fading trail; a fireball
+    // glows orange, a seeker ball green
+    for (int i = 0; i < MAX_BALLS; ++i) {
+        const Ball &b = balls[i];
+        if (!b.active || b.stuck) continue;
+        const QColor tc = fireTimer > 0.0 ? QColor(255, 120, 40)
+                        : (seekerTimer > 0.0 ? powerColor(PU_SEEKER) : QColor(120, 140, 220));
+        for (int k = BALL_TRAIL - 1; k >= 1; --k) {
+            const int sz = k >= 3 ? 1 : 2;
+            const QColor c = tc.darker(100 + k * 45);
+            p.fillRect(int(b.tx[k] + 0.5) - sz / 2, int(b.ty[k] + 0.5) - sz / 2, sz, sz, c);
+        }
+    }
     for (int i = 0; i < MAX_BALLS; ++i) {
         const Ball &b = balls[i];
         if (!b.active) continue;
         const int x = int(std::floor(b.x + 0.5)) - 2;
         const int y = int(std::floor(b.y + 0.5)) - 2;
-        if (fireTimer > 0.0) {
+        if (seekerTimer > 0.0 && fireTimer <= 0.0) {
+            p.fillRect(x, y, 4, 4, powerColor(PU_SEEKER));
+            p.fillRect(x + 1, y + 1, 2, 2, QColor(230, 255, 240));
+        } else if (fireTimer > 0.0) {
             p.fillRect(x, y, 4, 4, QColor(255, 140, 40));
             p.fillRect(x + 1, y + 1, 2, 2, QColor(255, 250, 180));
         } else {
@@ -2882,7 +3664,8 @@ void GameWidget::renderFrame()
 
     drawHud(p);
 
-    // floating message
+    // in-game dialogue and the floating message
+    if (state == Playing) drawBark(p);
     if (messageTimer > 0.0 && state == Playing)
         drawTextCentered(p, message, 170 + uiOffsetY(), 2, messageColor);
 
@@ -2906,13 +3689,13 @@ void GameWidget::renderFrame()
         if (storyMode)
             drawTextCentered(p, Story::level(level).name, 170, 1, chapterColor(Story::chapterOf(level)));
         drawTextCentered(p, TOUCH_UI ? "TWIST THE PHONE OR TAP TO LAUNCH" : "PRESS SPACE OR CLICK TO LAUNCH", 182, 1, QColor(200, 210, 230));
-        drawTextCentered(p, storyMode ? (TOUCH_UI ? "BACK: MAP" : "ESC: MAP") : (TOUCH_UI ? "BACK: MENU" : "ESC: MENU"), 194, 1, QColor(120, 130, 170));
+        drawTextCentered(p, TOUCH_UI ? "II (TOP RIGHT): PAUSE AND MENU" : "ESC OR P: PAUSE AND MENU", 194, 1, QColor(120, 130, 170));
         break;
     case Paused:
-        if (TOUCH_UI)
-            drawOverlay(p, "PAUSED", "", "", storyMode ? "TAP: RESUME   BACK: MAP" : "TAP: RESUME   BACK: MENU");
-        else
-            drawOverlay(p, "PAUSED", "", "", storyMode ? "P: RESUME  R: RESTART  Q: MAP" : "P: RESUME   Q: MENU");
+        drawOverlayScreen(p, "PAUSED", QColor(255, 220, 90),
+                          storyMode ? QString(Story::level(level).name) : QString("LEVEL ") + QString::number(level),
+                          QString("SCORE ") + QString::number(score),
+                          storyMode ? chapterColor(Story::chapterOf(level)) : QColor(200, 210, 230));
         break;
     case LevelClear:
         if (storyMode) {
@@ -2925,30 +3708,19 @@ void GameWidget::renderFrame()
                     TOUCH_UI ? "TAP FOR THE NEXT LEVEL" : "PRESS SPACE FOR THE NEXT LEVEL");
         break;
     case GameOver:
+    case Won:
         if (storyMode) {
-            drawOverlay(p, "LEVEL FAILED",
-                        QString("SCORE ") + QString::number(score),
-                        Story::level(level).name,
-                        TOUCH_UI ? "TAP: TRY AGAIN   BACK: MAP" : "SPACE: TRY AGAIN   ESC: MAP",
-                        chapterColor(Story::chapterOf(level)));
+            drawOverlayScreen(p, "LEVEL FAILED", QColor(255, 110, 110),
+                              QString("SCORE ") + QString::number(score),
+                              Story::level(level).name, chapterColor(Story::chapterOf(level)));
             break;
         }
-        drawOverlay(p, "GAME OVER",
-                    QString("SCORE ") + QString::number(score),
-                    newHigh ? QString("NEW HIGH SCORE!") : QString(QString("BEST ") + QString::number(highScore)),
-                    newHigh ? (TOUCH_UI ? "TAP: ENTER YOUR NAME" : "SPACE: ENTER YOUR NAME")
-                            : (TOUCH_UI ? "TAP: AGAIN   BACK: MENU" : "SPACE: AGAIN   ESC: MENU"),
-                    newHigh ? (blinkOn ? QColor(255, 220, 90) : QColor(255, 255, 255))
-                            : QColor(200, 210, 230));
-        break;
-    case Won:
-        drawOverlay(p, "YOU WIN!",
-                    QString("SCORE ") + QString::number(score),
-                    newHigh ? QString("NEW HIGH SCORE!") : QString(QString("BEST ") + QString::number(highScore)),
-                    newHigh ? (TOUCH_UI ? "TAP: ENTER YOUR NAME" : "SPACE: ENTER YOUR NAME")
-                            : (TOUCH_UI ? "TAP: AGAIN   BACK: MENU" : "SPACE: AGAIN   ESC: MENU"),
-                    newHigh ? (blinkOn ? QColor(255, 220, 90) : QColor(255, 255, 255))
-                            : QColor(200, 210, 230));
+        drawOverlayScreen(p, state == Won ? "YOU WIN!" : "GAME OVER",
+                          state == Won ? QColor(255, 220, 90) : QColor(255, 110, 110),
+                          QString("SCORE ") + QString::number(score),
+                          newHigh ? QString("NEW HIGH SCORE!") : QString(QString("BEST ") + QString::number(highScore)),
+                          newHigh ? (blinkOn ? QColor(255, 220, 90) : QColor(255, 255, 255))
+                                  : QColor(200, 210, 230));
         break;
     case Playing:
         break;
@@ -3199,7 +3971,7 @@ void GameWidget::drawHowToScreen(QPainter &p)
     if (howToPage == 0) {
         drawTextCentered(p, TOUCH_UI ? "MOVE: TILT THE PHONE OR DRAG" : "MOVE: MOUSE OR ARROWS OR A/D", 44, 1, txt);
         drawTextCentered(p, TOUCH_UI ? "TWIST PHONE: LAUNCH / FIRE LASERS" : "SPACE: LAUNCH BALL / FIRE LASERS", 55, 1, txt);
-        drawTextCentered(p, TOUCH_UI ? "BACK: PAUSE   TAP: RESUME" : "P: PAUSE  R: RESTART  M: MUTE", 66, 1, txt);
+        drawTextCentered(p, TOUCH_UI ? "II BUTTON OR BACK: PAUSE MENU" : "P: PAUSE MENU  R: RESTART  M: MUTE", 66, 1, txt);
         drawTextCentered(p, "BREAK ALL BRICKS TO CLEAR A LEVEL", 82, 1, QColor(255, 255, 255));
 
         struct Row { QColor col; int kind; bool faded; const char *label; };
@@ -3221,21 +3993,26 @@ void GameWidget::drawHowToScreen(QPainter &p)
         }
         drawTextCentered(p, "STORY: 3 STARS = NO LIVES LOST", 206, 1, dim);
     } else {
-        drawText(p, "CATCH THESE", 16, 44, 1, QColor(120, 230, 120));
-        drawText(p, "DODGE CURSES", 112, 44, 1, QColor(255, 90, 90));
-        for (int t = 0; t < PU_COUNT; ++t) {
-            const bool curse = isCurse(t);
-            const int col = curse ? 1 : 0;
-            const int row = curse ? t - PD_TINY : t;
-            const int x = col ? 113 : 17;
-            const int y = 56 + row * 13;
-            drawCapsule(p, x, y - 1, t, curse && int(animTime * 8.0) % 2 == 0);
-            drawText(p, powerName(t), x + 18, y, 1, curse ? QColor(255, 150, 150) : txt);
+        drawText(p, "CATCH THESE", 16, 40, 1, QColor(120, 230, 120));
+        for (int t = 0; t < PD_TINY; ++t) {          // two columns of power-ups
+            const int x = t < 7 ? 17 : 113;
+            const int y = 50 + (t < 7 ? t : t - 7) * 11;
+            drawCapsule(p, x, y - 1, t);
+            drawText(p, powerName(t), x + 18, y, 1, txt);
         }
-        drawTextCentered(p, "FIRE: BURNS THROUGH BRICKS", 166, 1, dim);
-        drawTextCentered(p, "BARRIER: SAVES A FALLING BALL", 177, 1, dim);
-        drawTextCentered(p, "ZAP: LIGHTNING HITS 4 BRICKS", 188, 1, dim);
-        drawTextCentered(p, "CURSES HAVE A SKULL: AVOID THEM!", 204, 1, QColor(255, 120, 120));
+        drawText(p, "DODGE CURSES", 16, 130, 1, QColor(255, 90, 90));
+        for (int t = PD_TINY; t < PU_COUNT; ++t) {
+            const int k = t - PD_TINY;
+            const int x = k < 2 ? 17 : 113;
+            const int y = 140 + (k % 2) * 11;
+            drawCapsule(p, x, y - 1, t, int(animTime * 8.0) % 2 == 0);
+            drawText(p, powerName(t), x + 18, y, 1, QColor(255, 150, 150));
+        }
+        drawTextCentered(p, "FIRE BURNS THROUGH, BARRIER SAVES A BALL", 166, 1, dim);
+        drawTextCentered(p, "ZAP STRIKES 4 BRICKS, MISSILES EXPLODE", 176, 1, dim);
+        drawTextCentered(p, "SEEKER BALLS HUNT THE NEAREST BRICK", 186, 1, dim);
+        drawTextCentered(p, "MAGNET PULLS GIFTS, X2 DOUBLES POINTS", 196, 1, dim);
+        drawTextCentered(p, "CURSES HAVE A SKULL: AVOID THEM!", 208, 1, QColor(255, 120, 120));
     }
     drawTextCentered(p, TOUCH_UI ? "TAP: NEXT PAGE / BACK" : "LEFT/RIGHT: PAGE   ENTER: BACK", 224, 1, QColor(120, 130, 170));
 }
@@ -3329,6 +4106,9 @@ void GameWidget::openMap(int sel, bool snap)
     mapSel = sel < 1 ? 1 : (sel > Story::LEVELS ? int(Story::LEVELS) : sel);
     if (snap) mapCam = mapCamTarget(mapSel);
     state = WorldMap;
+    mapFollow = true;
+    pressActive = dragging = false;
+    mapVel = 0.0;
     messageTimer = 0.0;
     leftHeld = rightHeld = fireHeld = false;
     for (int i = 0; i < MAX_PARTICLES; ++i) particles[i].active = false;
@@ -3595,12 +4375,16 @@ void GameWidget::drawMapScreen(QPainter &p)
 
     // ---- top strip: title, stars collected, shards
     p.fillRect(0, 0, W, HUD_H, QColor(8, 9, 20));
-    drawText(p, "STORY MODE", 4, 2, 1, QColor(255, 220, 90));
+    // "< MENU" button: back to the main menu
+    p.fillRect(2, 1, 30, 13, QColor(60, 70, 120));
+    p.fillRect(3, 2, 28, 11, QColor(24, 28, 60));
+    drawText(p, "<MENU", 7, 5, 1, QColor(255, 255, 255));
+    drawText(p, "STORY MODE", 38, 2, 1, QColor(255, 220, 90));
     const QString st = QString::number(totalStars()) + "/" + QString::number(Story::LEVELS * 3);
     drawText(p, st, W - 4 - textWidth(st, 1), 2, 1, QColor(255, 255, 255));
     drawSprite(p, STAR7, 7, W - 13 - textWidth(st, 1), 1, QColor(255, 215, 60));
     if (DEV_UNLOCK_ALL)
-        drawText(p, "DEV: ALL LEVELS OPEN", 4, 9, 1, QColor(255, 110, 110));
+        drawText(p, "DEV: ALL OPEN", 38, 9, 1, QColor(255, 110, 110));
     for (int c = 0; c < Story::CHAPTERS; ++c) {
         const bool got = storyStars[(c + 1) * Story::LEVELS_PER_CHAPTER] > 0;
         drawSprite(p, SHARD, 6, W - 24 + c * 7, 9, got ? chapterColor(c).lighter(130) : QColor(50, 50, 70));
@@ -3632,7 +4416,7 @@ void GameWidget::drawMapScreen(QPainter &p)
     }
     drawTextCentered(p, QString("CHAPTER ") + romanNumeral(ch) + ": " + Story::chapter(ch).name,
                      mapPanelY() + 24, 1, QColor(110, 120, 160));
-    drawTextCentered(p, TOUCH_UI ? "TAP: CHOOSE  TAP AGAIN: PLAY" : "ARROWS: CHOOSE  ENTER: PLAY  ESC: MENU", mapPanelY() + 33, 1,
+    drawTextCentered(p, TOUCH_UI ? "SWIPE: SCROLL  TAP LEVEL, TAP HERE: PLAY" : "ARROWS/WHEEL/DRAG  ENTER: PLAY  ESC: MENU", mapPanelY() + 33, 1,
                      on ? QColor(200, 210, 230) : QColor(150, 160, 190));
 }
 
@@ -3787,6 +4571,22 @@ void GameWidget::paintEvent(QPaintEvent *)
     const double s = viewScale();
     double ox = viewOffsetX();
     double oy = viewOffsetY();
+    // Around the canvas (camera cut-out, rounded corners, bars): stretch its
+    // outer rows / columns, so the HUD colour and the walls simply continue
+    // to the edges of the screen and nothing important is hidden there.
+    const QRectF canvas(ox, oy, W * s, H * s);
+    if (canvas.top() > 0.0)
+        p.drawImage(QRectF(0, 0, width(), canvas.top() + 1), frame, QRectF(0, 0, W, 1));
+    if (canvas.bottom() < height())
+        p.drawImage(QRectF(0, canvas.bottom() - 1, width(), height() - canvas.bottom() + 1),
+                    frame, QRectF(0, H - 1, W, 1));
+    // sides (a wide desktop window): plain dark night
+    if (canvas.left() > 0.0)
+        p.fillRect(QRectF(0, canvas.top(), canvas.left(), canvas.height()), QColor(8, 9, 20));
+    if (canvas.right() < width())
+        p.fillRect(QRectF(canvas.right(), canvas.top(), width() - canvas.right(), canvas.height()),
+                   QColor(8, 9, 20));
+
     if (shakeTimer > 0.0) {
         ox += (std::rand() % 3 - 1) * s;
         oy += (std::rand() % 3 - 1) * s;

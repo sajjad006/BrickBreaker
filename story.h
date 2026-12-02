@@ -41,6 +41,8 @@ struct Level {
 struct Chapter { const char *name; const char *shard; unsigned color; };
 
 const Level   &level(int n);            // n = 1 .. LEVELS
+const Page    &midLine(int n);          // said during level n when half the wall is down
+                                        // (on the boss level: when Morvax gets angry)
 const Chapter &chapter(int c);          // c = 0 .. CHAPTERS - 1
 int            chapterOf(int n);        // chapter index of level n
 const char    *speakerName(int s);

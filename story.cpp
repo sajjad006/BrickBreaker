@@ -62,7 +62,8 @@ const Level LEVEL_LIST[LEVELS] = {
       { { MORVAX, "WHO DARES TOUCH MY WALLS? A CHILD WITH A PADDLE? HOW AMUSING." },
         { PIP,    "SEE THE RED CAPSULES WITH A SKULL? THOSE ARE HIS CURSES. "
                   "DODGE THEM - DON'T CATCH THEM!" } },
-      {} },
+      { { MORVAX, "HMPH. A LUCKY CHILD. ENJOY YOUR MEADOW WHILE IT LASTS." },
+        { PIP,    "HE SOUNDED WORRIED, DIDN'T HE? HE DID. I HEARD IT!" } } },
 
     { "POWDER KEGS",
       { "............",
@@ -126,7 +127,9 @@ const Level LEVEL_LIST[LEVELS] = {
       { { PIP, "WHOA, THESE PALE BRICKS FLICKER IN AND OUT! YOUR ORB "
                "PASSES RIGHT THROUGH THEM WHILE THEY ARE FADED." },
         { PIP, "WAIT UNTIL THEY ARE SOLID, THEN STRIKE!" } },
-      {} },
+      { { NARRATOR, "AS THE GHOST LIGHTS FADE, SOFT VOICES ECHO THROUGH THE CAVE: "
+                    "THE LOST SPARKS OF LUMINA, THANKING THEIR WARDEN." },
+        { PIP,      "THEY'RE MY FAMILY... YOU'RE BRINGING THEM HOME!" } } },
 
     { "CRYSTAL TEETH",
       { "#3........3#",
@@ -203,7 +206,8 @@ const Level LEVEL_LIST[LEVELS] = {
       160.0, 32.0, 17, 35, false,
       { { MORVAX, "TURN BACK. THE DARK IS PATIENT, AND YOUR LIGHT IS SO VERY SMALL." },
         { PIP,    "THE ONLY WAY UP IS THROUGH THOSE NARROW GAPS. AIM CAREFULLY!" } },
-      {} },
+      { { MORVAX, "ENOUGH! EVERY WALL YOU BREAK, I WILL BUILD TWICE AS HIGH!" },
+        { ELDER,  "HIS VOICE SHAKES, WARDEN. THE SPIRE ITSELF IS STARTING TO CRACK." } } },
 
     { "THE LONG DARK",
       { "4.4.4.4.4.4.",
@@ -230,7 +234,9 @@ const Level LEVEL_LIST[LEVELS] = {
         "............" },
       170.0, 32.0, 16, 40, false,
       { { PIP, "THE LAST GATE BEFORE THE TOP... I'M SCARED. BUT I'M RIGHT HERE WITH YOU." } },
-      {} },
+      { { NARRATOR, "THE LAST GATE FALLS. A STAIRWAY OF SHADOW LEADS TO THE CROWN "
+                    "OF THE SPIRE, WHERE THE STORM IS LOUDEST." },
+        { PIP,      "WHATEVER HAPPENS UP THERE... THANK YOU, WARDEN. FOR EVERYTHING." } } },
 
     { "CROWN OF THE SPIRE",
       { "............",
@@ -251,7 +257,27 @@ const Level LEVEL_LIST[LEVELS] = {
       { { MORVAX,   "NO... THE LIGHT... IT BURNS... THIS CANNOT BE..." },
         { NARRATOR, "THE STAR SHARD FALLS FREE. THE THREE SHARDS JOIN, AND THE PRISM "
                     "HEART BLAZES ONCE MORE OVER ALL OF LUMINA." },
-        { ELDER,    "YOU DID IT, WARDEN. THE KINGDOM WILL SING YOUR NAME FOR A THOUSAND YEARS." } } }
+        { PIP,      "WE DID IT! WE REALLY DID IT! WARDEN... YOU'RE THE BRIGHTEST "
+                    "LIGHT IN ALL OF LUMINA." } } }
+};
+
+// One line per level, said while you play (when half the wall is down)
+const Page MID_LIST[LEVELS] = {
+    { PIP,    "LOOK! THE LIGHT IS SPILLING OUT OF THE BRICKS! KEEP GOING!" },
+    { PIP,    "ORANGE ONES CRACK FIRST, THEN BREAK. YOU'RE GETTING THE HANG OF IT!" },
+    { MORVAX, "BREAK ALL THE BRICKS YOU LIKE. I HAVE THOUSANDS MORE." },
+    { PIP,    "AIM FOR A BOMB AND WATCH THE FIREWORKS!" },
+    { ELDER,  "THE SUN SHARD STIRS. I CAN FEEL ITS WARMTH FROM HERE!" },
+    { PIP,    "BRRR... IT'S COLD DOWN HERE. HIT HARDER, IT'LL WARM US UP!" },
+    { PIP,    "TIMING IS EVERYTHING WITH GHOSTS. WAIT FOR THEM... NOW!" },
+    { MORVAX, "MY CRYSTALS WILL SHRED YOUR LITTLE ORB TO DUST." },
+    { PIP,    "I SEE MY REFLECTION IN EVERY MIRROR. SO MANY PIPS!" },
+    { ELDER,  "THE MOON SHARD IS SINGING LOUDER. YOU ARE CLOSE, WARDEN!" },
+    { PIP,    "THESE STAIRS NEVER END... BUT NEITHER DO WE!" },
+    { MORVAX, "THE STORM ANSWERS TO ME. YOUR LUCK WILL RUN OUT." },
+    { ELDER,  "EVEN IN THE DEEPEST DARK, ONE SPARK IS ENOUGH TO SEE BY." },
+    { PIP,    "THE GATE IS CRACKING! I CAN SEE THE TOP OF THE SPIRE!" },
+    { MORVAX, "YOU HURT ME?! NO ONE HURTS MORVAX! FEEL MY FURY!" }
 };
 
 } // namespace
@@ -261,6 +287,13 @@ const Level &level(int n)
     if (n < 1) n = 1;
     if (n > LEVELS) n = LEVELS;
     return LEVEL_LIST[n - 1];
+}
+
+const Page &midLine(int n)
+{
+    if (n < 1) n = 1;
+    if (n > LEVELS) n = LEVELS;
+    return MID_LIST[n - 1];
 }
 
 const Chapter &chapter(int c)

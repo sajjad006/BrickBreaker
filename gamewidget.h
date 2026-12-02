@@ -34,6 +34,8 @@ protected:
     void keyReleaseEvent(QKeyEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
 
@@ -51,6 +53,9 @@ private:
         MAX_BOLTS = 12,         // Morvax's shadow bolts
         MAX_POPUPS = 16,        // floating "+30" score numbers
         MAX_ZAPS = 6,           // lightning strikes of the ZAP power-up
+        MAX_ROCKETS = 8,        // MISSILE power-up
+        BALL_TRAIL = 4,         // fading dots behind every ball
+        MAX_BUTTONS = 4,        // buttons on the pause / game-over screens
         MAX_SCORES = 10,        // size of the high-score table
         MENU_ITEMS = 6,
         TRAIL = 8               // length of the menu ball's trail
@@ -62,12 +67,14 @@ private:
     enum PowerType {
         PU_WIDE = 0, PU_SLOW, PU_MULTI, PU_LASER, PU_STICKY,
         PU_FIRE, PU_BARRIER, PU_ZAP,                    // newer power-ups
-        PD_TINY, PD_FAST, PD_REVERSE, PD_DARK,          // curses: dodge these
+        PU_DOUBLE, PU_MAGNET, PU_SEEKER, PU_MISSILE, PU_LIFE,
+        PD_TINY, PD_FAST, PD_REVERSE, PD_DARK,          // curses: dodge these (see isCurse)
         PU_COUNT
     };
 
     struct Brick    { bool alive; bool solid; bool heart; bool bomb; bool ghost; int hp; int maxHp; };
-    struct Ball     { bool active; bool stuck; double x, y, vx, vy; double stuckOffset; };
+    struct Ball     { bool active; bool stuck; double x, y, vx, vy; double stuckOffset;
+                      double tx[BALL_TRAIL], ty[BALL_TRAIL]; };
     struct PowerUp  { bool active; double x, y; int type; };
     struct Particle { bool active; double x, y, vx, vy, life, maxLife; QColor color; };
     struct Laser    { bool active; double x, y; };
@@ -75,6 +82,9 @@ private:
     struct Bolt     { bool active; double x, y, vx, vy; };
     struct Popup    { bool active; double x, y, life; int value; };
     struct Zap      { bool active; double x, y, life; };
+    struct Rocket   { bool active; double x, y, vy; };
+    // what a button on the pause / game-over screens does
+    enum Action { ACT_RESUME = 0, ACT_RESTART, ACT_MAP, ACT_MENU, ACT_SAVE };
     struct Boss {
         bool active, dying;
         double x, y, vx;            // top-left corner and horizontal speed
@@ -91,6 +101,7 @@ private:
     Bolt     bolts[MAX_BOLTS];
     Popup    popups[MAX_POPUPS];
     Zap      zaps[MAX_ZAPS];
+    Rocket   rockets[MAX_ROCKETS];
     Boss     boss;
     ScoreEntry scores[MAX_SCORES];      // high-score table, best first
     int      scoreCount = 0;
@@ -151,6 +162,11 @@ private:
     double reverseTimer = 0.0;
     double darkTimer = 0.0;
     double freezeTimer = 0.0;       // paddle frozen by a shadow bolt
+    double doubleTimer = 0.0;       // x2 points
+    double magnetTimer = 0.0;       // capsules drift to the paddle (curses are pushed away)
+    double seekerTimer = 0.0;       // balls curve towards the nearest brick
+    int    rocketsQueued = 0;       // MISSILE: rockets still to launch
+    double rocketDelay = 0.0;
     int    barrier = 0;             // barrier charges: each one saves a ball once
     double laserCooldown = 0.0;
     double shakeTimer = 0.0;
@@ -158,6 +174,31 @@ private:
     double messageTimer = 0.0;
     QString message;
     QColor  messageColor;
+
+    // in-game dialogue: Pip and Morvax talk while you play (story mode)
+    int     barkSpeaker = 0;
+    QString barkText;
+    double  barkTimer = 0.0;
+    double  barkCooldown = 0.0;
+    int     levelBricks = 0;        // breakable bricks at the start of the level
+    bool    midBarkDone = false;
+    bool    almostBarkDone = false;
+
+    // pause / game-over buttons
+    int    overlaySel = 0;
+    State  pausedFrom = Playing;    // Paused returns here (Ready or Playing)
+
+    // world map: drag / swipe to scroll, with a little inertia
+    bool   mapFollow = true;        // camera glides to the selected level
+    bool   pressActive = false;
+    bool   dragging = false;
+    double pressX = 0.0, pressY = 0.0, pressCam = 0.0;
+    double lastDragY = 0.0, mapVel = 0.0;
+    QElapsedTimer dragClock;
+
+    // Android: parts of the screen covered by the camera cut-out, rounded
+    // corners and system bars (widget pixels). The game is drawn inside.
+    int safeL = 0, safeT = 0, safeR = 0, safeB = 0;
 
     bool leftHeld = false;
     bool rightHeld = false;
@@ -229,6 +270,19 @@ private:
     void handleBackKey();
     void handleNameTap(double lx, double ly);
     void updateSensors(double dt);
+    void layoutCanvas();
+    void updateSafeArea();
+    void keepScreenOn();
+    void setSensorsActive(bool on);
+    void onAppStateChanged(Qt::ApplicationState s);
+    void mapTap(double lx, double ly);
+    void bark(int speaker, const QString &text, double seconds = 3.5, bool force = false);
+    void enterOverlay(State s);
+    int  overlayButtons(int acts[], QString labels[]) const;
+    int  overlayButtonAt(double lx, double ly) const;
+    void doOverlayAction(int act);
+    void handleOverlayKey(QKeyEvent *e);
+    bool pauseButtonHit(double lx, double ly) const;
     bool isBossLevel() const;
 
     // ---- simulation ----
@@ -248,6 +302,11 @@ private:
     void updatePowerUps(double dt);
     void updateLasers(double dt);
     void updateParticles(double dt);
+    void updateRockets(double dt);
+    void spawnRocket(double x);
+    void rocketBlast(double x, double y, int r, int c);
+    void seekTarget(Ball &b, double dt);
+    int  scorePoints(int pts) const;
     void launchBalls();
     void fireLasers();
     void spawnLaser(double x);
@@ -279,6 +338,9 @@ private:
     void drawBricks(QPainter &p);
     void drawBoss(QPainter &p);
     void drawDarkness(QPainter &p);
+    void drawBark(QPainter &p);
+    void drawOverlayScreen(QPainter &p, const QString &title, const QColor &titleCol,
+                           const QString &l1, const QString &l2, const QColor &l2Col);
     void drawStoryClear(QPainter &p);
     void drawMapScreen(QPainter &p);
     void drawSceneScreen(QPainter &p);
