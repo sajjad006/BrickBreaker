@@ -131,7 +131,7 @@ const char *const LEVELS[NUM_LEVELS][8] = {
         "222222222222",
         "1.1.1.1.1.1.",
         "111111111111",
-        "............"
+        "...O....O..."
     },
     { // 3 - checkerboard
         "H#1212121212",
@@ -140,7 +140,7 @@ const char *const LEVELS[NUM_LEVELS][8] = {
         "232323232323",
         "323232323232",
         "232323232323",
-        "............",
+        "..S......S..",
         "............"
     },
     { // 4 - pillars
@@ -161,7 +161,7 @@ const char *const LEVELS[NUM_LEVELS][8] = {
         "332211112233",
         "333222222333",
         "#3333333333#",
-        "............"
+        "....O..O...."
     },
     { // 6 - fortress
         "3333333333#H",
@@ -171,9 +171,12 @@ const char *const LEVELS[NUM_LEVELS][8] = {
         "222222222222",
         "#.#.##.#.#.#",
         "111111111111",
-        "............"
+        "..RRRRRRRR.."
     }
 };
+// arcade: rows that sway (bit r = row r) and seconds between shades
+const unsigned ARCADE_MOVE[NUM_LEVELS]  = { 0, 0, 1u << 6, 0, 1u << 7, 1u << 7 };
+const int      ARCADE_SHADES[NUM_LEVELS] = { 0, 0, 0, 14, 12, 10 };
 
 double rnd() { return std::rand() / double(RAND_MAX); }
 
@@ -200,7 +203,11 @@ double mouseYOf(QMouseEvent *e)
 #endif
 }
 
-int brickLeft(int c) { return BRICK_X0 + c * BRICK_W; }
+// Swaying rows: every row has its own sideways offset (pixels), recomputed
+// each frame from the room it has at its ends (see updateRowMotion)
+int ROW_SHIFT[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+int ROW_AMP[8]   = { 0, 0, 0, 0, 0, 0, 0, 0 };
+int brickLeft(int r, int c) { return BRICK_X0 + c * BRICK_W + ROW_SHIFT[r & 7]; }
 // on a taller canvas the wall moves down by a quarter of the extra height
 // (in whole tiles), so the extra room is shared above and below the bricks
 int fieldShift()     { return (H - UI_H) / 4 / TILE * TILE; }
@@ -579,14 +586,37 @@ void drawBrick(QPainter &p, int x, int y, const QColor &col)
     p.fillRect(x, y, BRICK_W - 1, 1, col.lighter(145));             // top highlight
 }
 
-enum BrickKind { BK_NORMAL = 0, BK_SOLID, BK_HEART, BK_BOMB, BK_GHOST };
+enum BrickKind { BK_NORMAL = 0, BK_SOLID, BK_HEART, BK_BOMB, BK_GHOST,
+                 BK_SPARK, BK_BUMPER, BK_LEVER, BK_GATE, BK_REGROW };
 
 const char *const BOMB_ICON[5] = { ".###.", "#####", "#####", "#####", ".###." };
 
 // a brick with the decoration of its kind (used by the game and the help screen)
 void drawBrickCell(QPainter &p, int x, int y, const QColor &col, int kind,
-                   bool cracked, bool faded, bool blink)
+                   bool cracked, bool faded, bool blink, double fx = 0.0)
 {
+    if (kind == BK_BUMPER) {                         // a round flower bumper; lights up when hit
+        const QColor rim = fx > 0.0 ? QColor(255, 255, 255) : QColor(255, 120, 200);
+        const QColor body = fx > 0.0 ? QColor(255, 240, 140) : QColor(200, 60, 150);
+        p.fillRect(x + 5, y, 6, 8, rim);
+        p.fillRect(x + 4, y + 1, 8, 6, rim);
+        p.fillRect(x + 5, y + 1, 6, 6, body);
+        p.fillRect(x + 6, y + 3, 4, 2, fx > 0.0 ? QColor(255, 255, 255) : QColor(255, 220, 90));
+        p.fillRect(x + 6, y + 1, 2, 1, QColor(255, 210, 240));
+        return;
+    }
+    if (kind == BK_GATE) {                           // crystal bars; faint when open
+        if (faded) {
+            for (int i = 1; i < BRICK_W - 1; i += 3)
+                p.fillRect(x + i, y + 3, 1, 2, QColor(90, 180, 230, 120));
+            return;
+        }
+        p.fillRect(x, y + 1, BRICK_W, 6, QColor(30, 70, 110));
+        for (int i = 1; i < BRICK_W; i += 3)
+            p.fillRect(x + i, y, 2, BRICK_H, blink ? QColor(255, 255, 255) : QColor(140, 220, 255));
+        p.fillRect(x, y + 3, BRICK_W, 1, QColor(200, 240, 255));
+        return;
+    }
     if (kind == BK_GHOST && faded) {                 // only a faint dotted outline
         for (int i = 0; i < BRICK_W - 1; i += 2) {
             p.fillRect(x + i, y, 1, 1, col.darker(220));
@@ -620,6 +650,29 @@ void drawBrickCell(QPainter &p, int x, int y, const QColor &col, int kind,
         p.fillRect(x + 9, y + 2, 1, 2, QColor(70, 60, 130));
         for (int i = 1; i < BRICK_W - 1; i += 3)
             p.fillRect(x + i, y + BRICK_H - 2, 1, 1, col.darker(140));
+        break;
+    case BK_SPARK: {                                  // golden cage with a little spark inside
+        const QColor glow = blink ? QColor(255, 255, 200) : QColor(255, 230, 120);
+        p.fillRect(x + 6, y + 2, 3, 3, glow);
+        p.fillRect(x + 7, y + 1, 1, 5, glow);
+        p.fillRect(x + 5, y + 3, 5, 1, glow);
+        for (int i = 2; i < BRICK_W - 2; i += 3)
+            p.fillRect(x + i, y + 1, 1, BRICK_H - 2, QColor(150, 100, 20));
+        break;
+    }
+    case BK_LEVER: {                                  // a lever: red = gates shut, green = open
+        p.fillRect(x + 3, y + 5, 9, 2, QColor(60, 60, 75));
+        const bool on = fx > 0.0;
+        for (int k = 0; k < 4; ++k)
+            p.fillRect(x + (on ? 8 + k : 7 - k), y + 4 - k, 1, 1, QColor(200, 200, 210));
+        p.fillRect(x + (on ? 11 : 3), y, 2, 2, on ? QColor(90, 255, 120) : QColor(255, 70, 70));
+        break;
+    }
+    case BK_REGROW:                                   // a shadow brick with a watching eye
+        p.fillRect(x + 5, y + 2, 5, 3, QColor(230, 220, 255));
+        p.fillRect(x + 7, y + 2, 2, 3, blink ? QColor(255, 40, 60) : QColor(160, 20, 40));
+        p.fillRect(x + 4, y + 3, 1, 1, QColor(230, 220, 255));
+        p.fillRect(x + 10, y + 3, 1, 1, QColor(230, 220, 255));
         break;
     default:
         break;
@@ -792,6 +845,54 @@ const PalEntry BOSS_PAL[7] = {
     {'m', 0xc04040}, {'g', 0xffd040}, {'c', 0x3a1460}
 };
 
+// The guardians (32 x 16): symmetric, so only the left half is written
+const char *const GOLEM_HALF[16] = {
+    "..........mmmmmm", "........mmssssss", ".......sssssssss", "......ssdddsssss",
+    "......sdeeedssss", "......sdeeedssss", "......ssdddsssss", "..ss..sssssssscs",
+    ".ssss.ssssssscss", ".sssssssdddddddd", "ssssddsssssscsss", "sss..sssssssssss",
+    "ss...ssssssssss.", "s....sssss......", ".....ssss.......", "....dddd........"
+};
+const PalEntry GOLEM_PAL[5] = {
+    {'s', 0x9a8a6a}, {'d', 0x4a3a2a}, {'e', 0xffd040}, {'m', 0x4a9a3a}, {'c', 0x5a4a3a}
+};
+const char *const WYRM_HALF[16] = {
+    "....h...........", "....hh..........", ".....hh....aaaaa", "......h..aabbbbb",
+    "aa.....aabbbbbbb", ".aaa..abbkwwbbbb", "..aaaabbbkwwbbbb", "...aabbbbbbbbbbb",
+    "..aabbbbbbbaaaaa", ".aabbb.bbbakakak", "aabb...bbbbbbbbb", "abb.....bbbbbbbb",
+    "ab.......bbbbbbb", "a.........bb.bbb", "..........b...bb", "...............b"
+};
+const PalEntry WYRM_PAL[5] = {
+    {'a', 0x9fe8ff}, {'b', 0x3a8ac0}, {'w', 0xffffff}, {'k', 0x10304a}, {'h', 0xe0f8ff}
+};
+// builds the full 32-wide rows from a left half
+void mirrorRows(const char *const half[16], char out[16][33])
+{
+    for (int r = 0; r < 16; ++r) {
+        for (int i = 0; i < 16; ++i) {
+            out[r][i] = half[r][i];
+            out[r][31 - i] = half[r][i];
+        }
+        out[r][32] = '\0';
+    }
+}
+
+// portraits for the guardians (12 x 12)
+const char *const SOLGRIM_ART[12] = {
+    "...mmmmmm...", "..mssssssm..", ".ssssssssss.", ".sdddssdddss", ".sdeedsdeeds",
+    ".sdddssdddss", ".ssssssssss.", ".sscssssscs.", ".ssddddddss.", "..ssssssss..",
+    ".ssssccssss.", "ssssssssssss"
+};
+const char *const GLACIA_ART[12] = {
+    "h..........h", ".h..aaaa..h.", "..haabbaah..", ".aabbbbbbaa.", "abbkwbbkwbba",
+    "abbkkbbkkbba", ".abbbbbbbba.", "..abbaabba..", "..akakakaka.", "...abbbbba..",
+    "....abbba...", ".....aba...."
+};
+
+// a shade: a purple wisp with red eyes (two wing frames, 9 x 6)
+const char *const SHADE_A[6] = { "p.......p", "pp.ddd.pp", ".pdrdrdp.", "..ddddd..", "...ddd...", "....d...." };
+const char *const SHADE_B[6] = { ".........", "...ddd...", "ppdrdrdpp", "p.ddddd.p", "...ddd...", "....d...." };
+const PalEntry SHADE_PAL[3] = { {'p', 0x8a4ad0}, {'d', 0x2a0a40}, {'r', 0xff3040} };
+
 // world-map decorations, one kind per chapter (5 x 7)
 const char *const TREE_ART[7] = {
     "..g..",
@@ -835,6 +936,8 @@ void drawPortrait(QPainter &p, int speaker, int x, int y, int scale)
     case Story::ELDER:  drawPixelArt(p, ELDER_ART, 12, x, y, scale, ELDER_PAL, 4);   break;
     case Story::PIP:    drawPixelArt(p, PIP_ART, 12, x, y, scale, PIP_PAL, 4);       break;
     case Story::MORVAX: drawPixelArt(p, MORVAX_ART, 12, x, y, scale, MORVAX_PAL, 5); break;
+    case Story::SOLGRIM: drawPixelArt(p, SOLGRIM_ART, 12, x, y, scale, GOLEM_PAL, 5); break;
+    case Story::GLACIA:  drawPixelArt(p, GLACIA_ART, 12, x, y, scale, WYRM_PAL, 5);  break;
     default: break;
     }
 }
@@ -1139,6 +1242,11 @@ void GameWidget::loadLevel(int lvl)
                                           : LEVELS[(lvl - 1) % NUM_LEVELS];
     bricksLeft = 0;
     bricksBroken = 0;
+    sparksTotal = sparksSaved = sparksLost = 0;
+    gatesTimer = 0.0;
+    moveTime = 0.0;
+    idleTimer = 0.0;
+    guideShown = false;
 
     for (int r = 0; r < ROWS; ++r) {
         for (int c = 0; c < COLS; ++c) {
@@ -1149,9 +1257,25 @@ void GameWidget::loadLevel(int lvl)
             b.heart = false;
             b.bomb = false;
             b.ghost = false;
+            b.spark = b.bumper = b.lever = b.gate = b.regrow = false;
             b.hp = 0;
             b.maxHp = 0;
-            if (ch >= '1' && ch <= '4') {
+            b.t = 0.0;
+            if (ch == 'S' || ch == 'R') {             // spark cage / shadow brick
+                b.alive = true;
+                b.spark  = (ch == 'S');
+                b.regrow = (ch == 'R');
+                b.hp = b.maxHp = 1;
+                ++bricksLeft;
+                if (b.spark) ++sparksTotal;
+            } else if (ch == 'O' || ch == 'K' || ch == 'X') {   // bumper / lever / gate
+                b.alive = true;
+                b.solid = true;
+                b.bumper = (ch == 'O');
+                b.lever  = (ch == 'K');
+                b.gate   = (ch == 'X');
+                b.hp = b.maxHp = 1;
+            } else if (ch >= '1' && ch <= '4') {
                 b.alive = true;
                 b.hp = b.maxHp = ch - '0';
                 ++bricksLeft;
@@ -1178,18 +1302,35 @@ void GameWidget::loadLevel(int lvl)
     for (int i = 0; i < MAX_ZAPS; ++i)     zaps[i].active = false;
     for (int i = 0; i < MAX_POPUPS; ++i)   popups[i].active = false;
     for (int i = 0; i < MAX_ROCKETS; ++i)  rockets[i].active = false;
+    for (int i = 0; i < MAX_SPARKS; ++i)   sparks[i].active = false;
+    for (int i = 0; i < MAX_SHADES; ++i)   shades[i].active = false;
+    shadeTimer = levelShadeEvery() * 0.6;
     levelBricks = bricksLeft;
+
+    // swaying rows: each may move as far as the empty cells at its ends allow
+    const unsigned moving = levelMoveRows();
+    for (int r = 0; r < ROWS; ++r) {
+        ROW_SHIFT[r] = 0;
+        ROW_AMP[r] = 0;
+        if (!(moving & (1u << r))) continue;
+        int lead = 0, trail = 0;
+        while (lead < COLS && layout[r][lead] == '.') ++lead;
+        while (trail < COLS && layout[r][COLS - 1 - trail] == '.') ++trail;
+        ROW_AMP[r] = std::min(std::min(lead, trail) * BRICK_W, 24);
+    }
     midBarkDone = almostBarkDone = false;
     barkTimer = 0.0;
     barkCooldown = 0.0;
 
     // the final quest: Morvax himself
-    boss.active = storyMode && Story::level(lvl).boss;
+    boss.active = storyMode && Story::level(lvl).boss != Story::NO_BOSS;
+    boss.kind = storyMode ? Story::level(lvl).boss : Story::NO_BOSS;
     boss.dying = false;
     boss.x = W / 2.0 - BOSS_W / 2.0;
     boss.y = BOSS_Y + fieldShift();
     boss.vx = 28.0;
-    boss.hp = boss.maxHp = BOSS_HP;
+    boss.hp = boss.maxHp = boss.kind == Story::BOSS_GOLEM ? 14
+                         : (boss.kind == Story::BOSS_WYRM ? 18 : BOSS_HP);
     boss.phase = 0;
     boss.hitFlash = 0.0;
     boss.attackTimer = 3.0;
@@ -1218,12 +1359,20 @@ void GameWidget::levelComplete()
     for (int i = 0; i < MAX_LASERS; ++i)   lasers[i].active = false;
     for (int i = 0; i < MAX_BOLTS; ++i)    bolts[i].active = false;
     for (int i = 0; i < MAX_ROCKETS; ++i)  rockets[i].active = false;
+    for (int i = 0; i < MAX_SHADES; ++i)   shades[i].active = false;
+    for (int i = 0; i < MAX_SPARKS; ++i) { // sparks still falling fly home safely
+        if (!sparks[i].active) continue;
+        sparks[i].active = false;
+        ++sparksSaved;
+    }
     rocketsQueued = 0;
     barkTimer = 0.0;
 
     if (storyMode) {
-        // stars: 3 for a flawless clear, 2 if one life was lost, otherwise 1
+        // stars: 3 for a flawless clear, 2 if one life was lost, otherwise 1;
+        // a missed spark caps it at 2
         starsEarned = livesLost == 0 ? 3 : (livesLost == 1 ? 2 : 1);
+        if (sparksSaved < sparksTotal && starsEarned > 2) starsEarned = 2;
         starsShown = 0;
         clearTimer = 0.0;
         newBest = score > storyBest[level];
@@ -1255,6 +1404,8 @@ void GameWidget::loseLife()
     for (int i = 0; i < MAX_LASERS; ++i)   lasers[i].active = false;
     for (int i = 0; i < MAX_BOLTS; ++i)    bolts[i].active = false;
     for (int i = 0; i < MAX_ROCKETS; ++i)  rockets[i].active = false;
+    for (int i = 0; i < MAX_SHADES; ++i)   shades[i].active = false;
+    shadeTimer = levelShadeEvery() * 0.6;
 
     if (lives <= 0) {
         enterOverlay(GameOver);
@@ -1265,7 +1416,7 @@ void GameWidget::loseLife()
         state = Ready;
         sound.play(SoundManager::SFX_LIFE_LOST);
         if (storyMode)                                // Pip cheers you on
-            bark(Story::PIP, PIP_LIFE_LOST[std::rand() % 4], 3.5, true);
+            bark(buddy(), PIP_LIFE_LOST[std::rand() % 4], 3.5, true);
     }
 }
 
@@ -1842,6 +1993,7 @@ void GameWidget::tick()
         if (laserCooldown > 0.0) laserCooldown = std::fmax(0.0, laserCooldown - dt);
         if (barkTimer > 0.0)     barkTimer = std::fmax(0.0, barkTimer - dt);
         if (barkCooldown > 0.0)  barkCooldown = std::fmax(0.0, barkCooldown - dt);
+        idleTimer += dt;
 
         // MISSILES: the rockets leave the paddle one after another
         if (rocketsQueued > 0) {
@@ -1860,14 +2012,18 @@ void GameWidget::tick()
         if (stickyTimer <= 0.0) launchBalls();
     }
 
-    if (state == Ready || state == Playing)
+    if (state == Ready || state == Playing) {
+        updateBricks(dt);                             // swaying rows, regrowth, gates
         updateBalls(dt);
+    }
 
     if (state == Playing) {
         updateLasers(dt);
         updatePowerUps(dt);
     }
     if (state == Playing) updateRockets(dt);
+    if (state == Playing) updateSparks(dt);
+    if (state == Playing) updateShades(dt);
     if (state == Playing) updateBolts(dt);
     if (state == Playing) updateBoss(dt);
 
@@ -1904,7 +2060,70 @@ double GameWidget::basePaddleW() const
 
 bool GameWidget::isBossLevel() const
 {
-    return storyMode && Story::level(level).boss;
+    return storyMode && Story::level(level).boss != Story::NO_BOSS;
+}
+
+unsigned GameWidget::levelMoveRows() const
+{
+    return storyMode ? Story::level(level).moveRows : ARCADE_MOVE[(level - 1) % NUM_LEVELS];
+}
+
+int GameWidget::levelShadeEvery() const
+{
+    return storyMode ? Story::level(level).shadeEvery : ARCADE_SHADES[(level - 1) % NUM_LEVELS];
+}
+
+// who cheers you on: the Elder in the first level (Pip is still caged), then Pip
+int GameWidget::buddy() const
+{
+    return (storyMode && level == 1) ? int(Story::ELDER) : int(Story::PIP);
+}
+
+// does this brick stop something moving up (goingUp) or down?
+// Open gates let everything through; closed gates only stop things going up.
+bool GameWidget::brickBlocks(int r, int c, bool goingUp) const
+{
+    const Brick &b = bricks[r][c];
+    if (!b.alive || !ghostSolid(r, c)) return false;
+    if (b.gate && (gatesTimer > 0.0 || !goingUp)) return false;
+    return true;
+}
+
+void GameWidget::updateRowMotion()
+{
+    for (int r = 0; r < ROWS; ++r)
+        ROW_SHIFT[r] = ROW_AMP[r] == 0 ? 0
+            : int(std::floor(std::sin(moveTime * 1.1 + r * 3.14159265358979) * ROW_AMP[r] + 0.5));
+}
+
+// shadow bricks grow back, bumpers and levers stop glowing, gates close
+void GameWidget::updateBricks(double dt)
+{
+    moveTime += dt;
+    updateRowMotion();
+    if (gatesTimer > 0.0) {
+        gatesTimer = std::fmax(0.0, gatesTimer - dt);
+        if (gatesTimer <= 0.0) sound.play(SoundManager::SFX_SOLID);
+    }
+    for (int r = 0; r < ROWS; ++r) {
+        for (int c = 0; c < COLS; ++c) {
+            Brick &b = bricks[r][c];
+            if (b.t <= 0.0) continue;
+            b.t = std::fmax(0.0, b.t - dt);
+            if (!b.regrow || b.alive || b.t > 0.0) continue;
+            // grow back, unless a ball is right there (then try again soon)
+            bool blocked = false;
+            for (int i = 0; i < MAX_BALLS; ++i)
+                if (balls[i].active && balls[i].x > brickLeft(r, c) - 4 && balls[i].x < brickLeft(r, c) + BRICK_W + 4
+                        && balls[i].y > brickTop(r) - 4 && balls[i].y < brickTop(r) + BRICK_H + 4)
+                    blocked = true;
+            if (blocked) { b.t = 0.3; continue; }
+            b.alive = true;
+            b.hp = b.maxHp = 1;
+            ++bricksLeft;
+            spawnParticles(brickLeft(r, c) + BRICK_W / 2.0, brickTop(r) + 4, QColor(150, 60, 220), 8);
+        }
+    }
 }
 
 // Ghost bricks are solid for 1.6 s, then faded for 0.9 s. The wave runs
@@ -1950,7 +2169,15 @@ void GameWidget::updateBalls(double dt)
         b.vx *= spd / len;
         b.vy *= spd / len;
 
-        if (seekerTimer > 0.0) seekTarget(b, dt);     // SEEKER: curve towards a brick
+        // SEEKER: curve towards a brick. Pip also guides the orb when only a
+        // few bricks are left and nothing has been hit for a while
+        const bool guide = state == Playing && bricksLeft <= 3 && idleTimer > 8.0 && !isBossLevel();
+        if (guide && !guideShown) {
+            guideShown = true;
+            showMessage("PIP GUIDES YOUR ORB!", 2.0, QColor(255, 225, 110));
+            bark(buddy(), "LET ME HELP - I'LL NUDGE YOUR ORB TOWARDS THE LAST BRICKS!", 3.0, true);
+        }
+        if (seekerTimer > 0.0 || guide) seekTarget(b, dt);
 
         // Never let the ball travel almost horizontally
         const double minVy = spd * 0.25;
@@ -2016,9 +2243,25 @@ void GameWidget::updateBalls(double dt)
             bool hit = false;
             for (int r = 0; r < ROWS && !hit; ++r) {
                 for (int c = 0; c < COLS && !hit; ++c) {
-                    if (!bricks[r][c].alive || !ghostSolid(r, c)) continue;
-                    const double left = brickLeft(c);
+                    if (!brickBlocks(r, c, b.vy < 0.0)) continue;
+                    const double left = brickLeft(r, c);
                     const double top  = brickTop(r);
+                    if (bricks[r][c].bumper) {        // round: bounce off the circle
+                        const double bx = left + BRICK_W / 2.0, by = top + BRICK_H / 2.0;
+                        const double dx = b.x - bx, dy = b.y - by;
+                        const double rr = 4.0 + BALL_R;
+                        const double d2 = dx * dx + dy * dy;
+                        if (d2 >= rr * rr) continue;
+                        const double d = std::sqrt(d2) > 1e-6 ? std::sqrt(d2) : 1.0;
+                        const double nx = d2 > 1e-12 ? dx / d : 0.0, ny = d2 > 1e-12 ? dy / d : 1.0;
+                        const double dot = b.vx * nx + b.vy * ny;
+                        if (dot < 0.0) { b.vx -= 2.0 * dot * nx; b.vy -= 2.0 * dot * ny; }
+                        b.x = bx + nx * (rr + 0.05);
+                        b.y = by + ny * (rr + 0.05);
+                        bumperHit(r, c);
+                        hit = true;
+                        continue;
+                    }
                     const double nx = clampd(b.x, left, left + BRICK_W);
                     const double ny = clampd(b.y, top,  top + BRICK_H);
                     const double dx = b.x - nx;
@@ -2048,7 +2291,16 @@ void GameWidget::updateBalls(double dt)
             }
             if (state != Playing && state != Ready) return;
 
-            // Morvax: bounces like a big brick and takes damage
+            // shades: the ball knocks them out of the air and bounces off
+            if (state == Playing) {
+                const int sh = hitShade(b.x, b.y, 9.0 + BALL_R, 6.0 + BALL_R);
+                if (sh >= 0) {
+                    b.vy = -b.vy;
+                    killShade(sh, true);
+                }
+            }
+
+            // the boss: bounces like a big brick and takes damage
             if (boss.active && !boss.dying) {
                 const double nx = clampd(b.x, boss.x, boss.x + BOSS_W);
                 const double ny = clampd(b.y, boss.y, boss.y + BOSS_H);
@@ -2088,9 +2340,29 @@ void GameWidget::updateBalls(double dt)
 void GameWidget::hitBrick(int r, int c, int damage)
 {
     Brick &br = bricks[r][c];
-    const double cx = brickLeft(c) + BRICK_W / 2.0;
+    const double cx = brickLeft(r, c) + BRICK_W / 2.0;
     const double cy = brickTop(r) + BRICK_H / 2.0;
 
+    if (br.lever) {                                   // lever: the crystal gates open
+        if (gatesTimer <= 0.0) {
+            showMessage("GATES OPEN!", 1.5, QColor(140, 220, 255));
+            sound.play(SoundManager::SFX_ZAP);
+            for (int rr = 0; rr < ROWS; ++rr)
+                for (int cc = 0; cc < COLS; ++cc)
+                    if (bricks[rr][cc].gate && bricks[rr][cc].alive)
+                        spawnParticles(brickLeft(rr, cc) + BRICK_W / 2.0, brickTop(rr) + 4,
+                                       QColor(140, 220, 255), 3);
+        }
+        gatesTimer = 7.0;
+        for (int rr = 0; rr < ROWS; ++rr)              // every lever shows "open"
+            for (int cc = 0; cc < COLS; ++cc)
+                if (bricks[rr][cc].lever) bricks[rr][cc].t = 7.0;
+        return;
+    }
+    if (br.bumper) {                                  // lasers / rockets: it just lights up
+        bumperHit(r, c);
+        return;
+    }
     if (br.solid) {                                   // solid brick: just a few sparks
         spawnParticles(cx, cy, QColor(0x9a, 0xa0, 0xb4), 3);
         sound.play(SoundManager::SFX_SOLID);
@@ -2111,6 +2383,7 @@ void GameWidget::hitBrick(int r, int c, int damage)
     }
 
     const QColor col = brickColor(r, c);
+    idleTimer = 0.0;
     br.hp -= damage;
     ++combo;
     int mult = 1 + combo / 4;
@@ -2126,7 +2399,7 @@ void GameWidget::hitBrick(int r, int c, int damage)
         showMessage(words[k], 1.6, QColor::fromHsv(50 + k * 60, 160, 255));
         sound.play(SoundManager::SFX_STAR);
         flashTimer = std::fmax(flashTimer, 0.06);
-        if (storyMode && k >= 1) bark(Story::PIP, PIP_COMBO[std::rand() % 3], 3.0);
+        if (storyMode && k >= 1) bark(buddy(), PIP_COMBO[std::rand() % 3], 3.0);
     }
 
     if (br.hp <= 0) {
@@ -2142,6 +2415,10 @@ void GameWidget::hitBrick(int r, int c, int damage)
         const int dropPct = storyMode ? Story::level(level).dropPct + 6 : 24;
         if (std::rand() % 100 < dropPct)
             spawnPowerUp(cx, cy, rollPowerType());
+        if (br.spark)                                 // the caged spark is free: catch it!
+            spawnSpark(cx, cy);
+        if (br.regrow)                                // the shadow grows back if you are slow
+            br.t = 9.0;
         if (br.bomb)
             explodeBrick(r, c);
 
@@ -2153,7 +2430,7 @@ void GameWidget::hitBrick(int r, int c, int damage)
                 if (mid.text) bark(mid.speaker, QString(mid.text), 4.5, true);
             } else if (!almostBarkDone && bricksLeft <= 3 && levelBricks >= 10) {
                 almostBarkDone = true;
-                bark(Story::PIP, bricksLeft == 1 ? "ONE MORE! YOU CAN DO IT!"
+                bark(buddy(), bricksLeft == 1 ? "ONE MORE! YOU CAN DO IT!"
                                                  : "JUST A FEW LEFT! I CAN SEE THE LIGHT!", 3.0);
             }
         }
@@ -2172,7 +2449,7 @@ void GameWidget::hitBrick(int r, int c, int damage)
 // A bomb brick destroys every breakable brick around it (chains into other bombs)
 void GameWidget::explodeBrick(int r, int c)
 {
-    const double cx = brickLeft(c) + BRICK_W / 2.0;
+    const double cx = brickLeft(r, c) + BRICK_W / 2.0;
     const double cy = brickTop(r) + BRICK_H / 2.0;
     spawnParticles(cx, cy, QColor(255, 170, 40), 24);
     spawnParticles(cx, cy, QColor(255, 80, 30), 16);
@@ -2414,8 +2691,13 @@ void GameWidget::zapBricks()
         cand[pick] = cand[--n];
         const int r = id / COLS, c = id % COLS;
         if (!bricks[r][c].alive || state != Playing) continue;   // already gone in a blast
-        spawnZap(brickLeft(c) + BRICK_W / 2.0, brickTop(r) + BRICK_H / 2.0);
+        spawnZap(brickLeft(r, c) + BRICK_W / 2.0, brickTop(r) + BRICK_H / 2.0);
         hitBrick(r, c, 99);
+    }
+    for (int i = 0; i < MAX_SHADES && state == Playing; ++i) {
+        if (!shades[i].active) continue;
+        spawnZap(shades[i].x, shades[i].y);
+        killShade(i, false);
     }
     if (boss.active && !boss.dying && state == Playing) {
         spawnZap(boss.x + BOSS_W / 2.0, boss.y + BOSS_H / 2.0);
@@ -2449,6 +2731,170 @@ void GameWidget::spawnPopup(double x, double y, int value)
     }
 }
 
+// ---------------------------------------------------------------------------
+// Story mechanics: bumpers, freed sparks, Morvax's shades
+// ---------------------------------------------------------------------------
+
+void GameWidget::bumperHit(int r, int c)
+{
+    Brick &b = bricks[r][c];
+    const bool fresh = b.t <= 0.0;
+    b.t = 0.15;
+    if (!fresh) return;                               // one hit per flash
+    const int pts = scorePoints(10);
+    score += pts;
+    if (score > highScore) highScore = score;
+    spawnPopup(brickLeft(r, c) + BRICK_W / 2.0, brickTop(r) - 2, pts);
+    spawnParticles(brickLeft(r, c) + BRICK_W / 2.0, brickTop(r) + 4, QColor(255, 140, 210), 6);
+    sound.play(SoundManager::SFX_BRICK_BREAK_3);
+}
+
+void GameWidget::spawnSpark(double x, double y)
+{
+    for (int i = 0; i < MAX_SPARKS; ++i) {
+        if (sparks[i].active) continue;
+        sparks[i].active = true;
+        sparks[i].x = x;
+        sparks[i].y = y;
+        sparks[i].t = rnd() * 6.0;
+        spawnParticles(x, y, QColor(255, 230, 120), 16);
+        sound.play(SoundManager::SFX_STAR);
+        return;
+    }
+    ++sparksSaved;                                    // (no room: it simply flies home)
+}
+
+// a freed spark floats down, wobbling; catch it with the paddle
+void GameWidget::updateSparks(double dt)
+{
+    for (int i = 0; i < MAX_SPARKS; ++i) {
+        Spark &k = sparks[i];
+        if (!k.active) continue;
+        k.t += dt;
+        k.y += 40.0 * dt;
+        k.x += std::sin(k.t * 4.0) * 22.0 * dt;
+        if (magnetTimer > 0.0)                        // the magnet helps here too
+            k.x += clampd(paddleX - k.x, -90.0 * dt, 90.0 * dt);
+        k.x = clampd(k.x, LEFT + 4.0, RIGHT - 4.0);
+        if (rnd() < 0.3) spawnParticles(k.x, k.y, QColor(255, 230, 120), 1);
+
+        if (k.y + 3 >= PADDLE_Y && k.y - 3 <= PADDLE_Y + PADDLE_H
+                && std::fabs(k.x - paddleX) <= paddleW / 2.0 + 4.0) {
+            k.active = false;
+            ++sparksSaved;
+            const int pts = scorePoints(150);
+            score += pts;
+            if (score > highScore) highScore = score;
+            spawnPopup(k.x, PADDLE_Y - 8, pts);
+            spawnParticles(k.x, PADDLE_Y, QColor(255, 240, 150), 20);
+            sound.play(SoundManager::SFX_EXTRA_LIFE);
+            showMessage(QString("SPARK SAVED ") + QString::number(sparksSaved) + "/"
+                        + QString::number(sparksTotal), 1.5, QColor(255, 230, 120));
+            if (storyMode && rnd() < 0.5) {
+                static const char *const lines[4] = {
+                    "THAT'S MY LITTLE COUSIN! THANK YOU!", "GOT ONE! WELCOME HOME!",
+                    "ANOTHER LIGHT SAVED. NICE CATCH!", "YES! THE FAMILY IS GROWING!" };
+                bark(buddy(), lines[std::rand() % 4], 2.5);
+            }
+        } else if (k.y > H + 6) {
+            k.active = false;
+            ++sparksLost;
+            sound.play(SoundManager::SFX_LIFE_LOST);
+            showMessage("A SPARK WAS LOST...", 1.5, QColor(255, 120, 120));
+            if (storyMode) bark(buddy(), "NO! WE LOST ONE... CATCH THE NEXT, PLEASE!", 3.0, true);
+        }
+    }
+}
+
+// Morvax's shades fly across the field below the wall, dropping curses;
+// one hit (ball, laser, missile, zap) destroys them
+void GameWidget::spawnShade()
+{
+    for (int i = 0; i < MAX_SHADES; ++i) {
+        if (shades[i].active) continue;
+        Shade &s = shades[i];
+        const bool fromRight = std::rand() % 2;
+        const double low  = brickTop(ROWS - 1) + BRICK_H + 14.0;
+        const double high = std::fmax(low, PADDLE_Y - 70.0);
+        s.active = true;
+        s.x = fromRight ? RIGHT - 10.0 : LEFT + 10.0;
+        s.vx = (fromRight ? -1.0 : 1.0) * (26.0 + rnd() * 14.0);
+        s.baseY = low + rnd() * (high - low);
+        s.y = s.baseY;
+        s.t = rnd() * 6.0;
+        s.life = 15.0;
+        s.dropTimer = 2.5 + rnd() * 2.0;
+        spawnParticles(s.x, s.y, QColor(140, 70, 210), 10);
+        return;
+    }
+}
+
+void GameWidget::updateShades(double dt)
+{
+    const int every = levelShadeEvery();
+    // on a boss level they only come once the boss is angry
+    const bool allowed = every > 0 && (!boss.active || (boss.phase >= 1 && !boss.dying));
+    if (allowed) {
+        int alive = 0;
+        for (int i = 0; i < MAX_SHADES; ++i) if (shades[i].active) ++alive;
+        shadeTimer -= dt;
+        if (shadeTimer <= 0.0) {
+            shadeTimer = every;
+            if (alive < 3) spawnShade();
+        }
+    }
+    for (int i = 0; i < MAX_SHADES; ++i) {
+        Shade &s = shades[i];
+        if (!s.active) continue;
+        s.t += dt;
+        s.life -= dt;
+        s.x += s.vx * dt;
+        s.y = s.baseY + std::sin(s.t * 3.0) * 6.0;
+        if (s.x < LEFT + 10)  { s.x = LEFT + 10;  s.vx =  std::fabs(s.vx); }
+        if (s.x > RIGHT - 10) { s.x = RIGHT - 10; s.vx = -std::fabs(s.vx); }
+        if (s.life <= 0.0) {                          // fades away on its own
+            s.active = false;
+            spawnParticles(s.x, s.y, QColor(90, 50, 140), 8);
+            continue;
+        }
+        s.dropTimer -= dt;
+        if (s.dropTimer <= 0.0) {                     // drops a curse
+            s.dropTimer = 4.0 + rnd() * 2.5;
+            const int kinds = (storyMode && Story::chapterOf(level) == 0) ? 3 : 4;
+            spawnPowerUp(s.x, s.y + 4, PD_TINY + std::rand() % kinds);
+        }
+    }
+}
+
+// index of the shade within (rx, ry) of this point, or -1
+int GameWidget::hitShade(double x, double y, double rx, double ry) const
+{
+    for (int i = 0; i < MAX_SHADES; ++i)
+        if (shades[i].active && std::fabs(shades[i].x - x) < rx && std::fabs(shades[i].y - y) < ry)
+            return i;
+    return -1;
+}
+
+void GameWidget::killShade(int i, bool byBall)
+{
+    Shade &s = shades[i];
+    if (!s.active) return;
+    s.active = false;
+    const int pts = scorePoints(40);
+    score += pts;
+    if (score > highScore) highScore = score;
+    spawnPopup(s.x, s.y - 6, pts);
+    spawnParticles(s.x, s.y, QColor(170, 90, 255), 16);
+    spawnParticles(s.x, s.y, QColor(255, 60, 80), 6);
+    sound.play(SoundManager::SFX_BOSS_HIT);
+    if (rnd() < 0.4) {                                // sometimes it leaves a gift behind
+        int t = rollPowerType();
+        for (int k = 0; k < 6 && isCurse(t); ++k) t = rollPowerType();
+        if (!isCurse(t)) spawnPowerUp(s.x, s.y, t);
+    }
+    if (byBall) combo += 1;
+}
+
 // all points go through here: the X2 SCORE power-up doubles them
 int GameWidget::scorePoints(int pts) const
 {
@@ -2475,7 +2921,7 @@ void GameWidget::seekTarget(Ball &b, double dt)
         for (int c = 0; c < COLS; ++c) {
             const Brick &br = bricks[r][c];
             if (!br.alive || br.solid) continue;
-            const double x = brickLeft(c) + BRICK_W / 2.0, y = brickTop(r) + BRICK_H / 2.0;
+            const double x = brickLeft(r, c) + BRICK_W / 2.0, y = brickTop(r) + BRICK_H / 2.0;
             const double d = (x - b.x) * (x - b.x) + (y - b.y) * (y - b.y);
             if (d < best) { best = d; tx = x; ty = y; found = true; }
         }
@@ -2546,6 +2992,13 @@ void GameWidget::updateRockets(double dt)
             rocketBlast(k.x, TOP + 2, -1, -1);
             continue;
         }
+        const int sh = hitShade(k.x, k.y, 10.0, 7.0);
+        if (sh >= 0) {
+            k.active = false;
+            rocketBlast(k.x, k.y, -1, -1);
+            killShade(sh, false);
+            continue;
+        }
         if (boss.active && !boss.dying && k.x >= boss.x && k.x < boss.x + BOSS_W
                 && k.y >= boss.y && k.y < boss.y + BOSS_H) {
             k.active = false;
@@ -2556,8 +3009,8 @@ void GameWidget::updateRockets(double dt)
         }
         for (int r = 0; r < ROWS && k.active; ++r) {
             for (int c = 0; c < COLS && k.active; ++c) {
-                if (!bricks[r][c].alive || !ghostSolid(r, c)) continue;
-                if (k.x >= brickLeft(c) - 1 && k.x < brickLeft(c) + BRICK_W + 1
+                if (!brickBlocks(r, c, true)) continue;
+                if (k.x >= brickLeft(r, c) - 1 && k.x < brickLeft(r, c) + BRICK_W + 1
                         && k.y >= brickTop(r) && k.y < brickTop(r) + BRICK_H) {
                     k.active = false;
                     rocketBlast(k.x, k.y, r, c);
@@ -2594,7 +3047,9 @@ void GameWidget::updateBoss(double dt)
         return;
     }
 
-    const double speed = 28.0 + boss.phase * 14.0;
+    const int kind = boss.kind;
+    const double speed = kind == Story::BOSS_GOLEM ? 20.0 + boss.phase * 10.0
+                       : (kind == Story::BOSS_WYRM ? 34.0 + boss.phase * 14.0 : 28.0 + boss.phase * 14.0);
     boss.vx = (boss.vx < 0.0 ? -speed : speed);
     boss.x += boss.vx * dt;
     if (boss.x < LEFT + 2)               { boss.x = LEFT + 2;               boss.vx =  speed; }
@@ -2602,26 +3057,37 @@ void GameWidget::updateBoss(double dt)
 
     boss.attackTimer -= dt;
     if (boss.attackTimer <= 0.0) {
-        boss.attackTimer = 2.4 - boss.phase * 0.55;
         const double bx = boss.x + BOSS_W / 2.0;
         const double by = boss.y + BOSS_H;
-        // aimed at the paddle; when furious he fires a spread of three
         const double dx = paddleX - bx;
         const double dy = PADDLE_Y - by;
         const double len = std::sqrt(dx * dx + dy * dy);
-        const double v = 70.0 + boss.phase * 12.0;
         const double ax = dx / len, ay = dy / len;
-        spawnBolt(bx, by, ax * v, ay * v);
-        if (boss.phase >= 2) {
-            for (int k = -1; k <= 1; k += 2) {
-                const double a = 0.35 * k;
-                spawnBolt(bx, by, (ax * std::cos(a) - ay * std::sin(a)) * v,
-                                  (ax * std::sin(a) + ay * std::cos(a)) * v);
-            }
+        auto fan = [&](double a, double v) {
+            spawnBolt(bx, by, (ax * std::cos(a) - ay * std::sin(a)) * v,
+                              (ax * std::sin(a) + ay * std::cos(a)) * v);
+        };
+        if (kind == Story::BOSS_GOLEM) {
+            // Solgrim: slow, heavy rocks aimed at you; two when angry
+            boss.attackTimer = 2.9 - boss.phase * 0.5;
+            fan(0.0, 58.0 + boss.phase * 8.0);
+            if (boss.phase >= 1) fan(boss.phase >= 2 ? 0.3 : -0.25, 58.0);
+        } else if (kind == Story::BOSS_WYRM) {
+            // Glacia: a fan of ice shards that widens as she gets angry
+            boss.attackTimer = 2.3 - boss.phase * 0.45;
+            const int n = 2 + boss.phase;
+            for (int k = 0; k < n; ++k)
+                fan((k - (n - 1) / 2.0) * 0.3, 78.0 + boss.phase * 8.0);
+        } else {
+            // Morvax: aimed bolts; a spread of three when furious, and curses
+            boss.attackTimer = 2.4 - boss.phase * 0.55;
+            const double v = 70.0 + boss.phase * 12.0;
+            fan(0.0, v);
+            if (boss.phase >= 2) { fan(0.35, v); fan(-0.35, v); }
+            if (rnd() < 0.2 + 0.1 * boss.phase)
+                spawnPowerUp(bx, by, PD_TINY + std::rand() % 4);
         }
         sound.play(SoundManager::SFX_BOSS_SHOOT);
-        if (rnd() < 0.2 + 0.1 * boss.phase)           // now and then, a curse
-            spawnPowerUp(bx, by, PD_TINY + std::rand() % 4);
     }
 }
 
@@ -2646,8 +3112,17 @@ void GameWidget::bossHit(int damage)
         for (int i = 0; i < MAX_POWERUPS; ++i) powerups[i].active = false;
         for (int i = 0; i < MAX_ROCKETS; ++i)  rockets[i].active = false;
         rocketsQueued = 0;
-        showMessage("MORVAX FALLS!", 2.5, QColor(255, 220, 90));
-        bark(Story::MORVAX, "NO... NOT THE LIGHT... NOT AGAIN...", 2.5, true);
+        for (int i = 0; i < MAX_SHADES; ++i)   shades[i].active = false;
+        if (boss.kind == Story::BOSS_GOLEM) {
+            showMessage("SOLGRIM IS FREED!", 2.5, QColor(255, 220, 90));
+            bark(Story::SOLGRIM, "THE SHADOW... LIFTS... WHERE... AM I?", 2.5, true);
+        } else if (boss.kind == Story::BOSS_WYRM) {
+            showMessage("GLACIA IS FREED!", 2.5, QColor(160, 230, 255));
+            bark(Story::GLACIA, "MY MIND... IT IS CLEAR AGAIN...", 2.5, true);
+        } else {
+            showMessage("MORVAX FALLS!", 2.5, QColor(255, 220, 90));
+            bark(Story::MORVAX, "NO... NOT THE LIGHT... NOT AGAIN...", 2.5, true);
+        }
         return;
     }
 
@@ -2655,12 +3130,15 @@ void GameWidget::bossHit(int damage)
     if (phase > boss.phase) {
         boss.phase = phase;
         flashTimer = 0.15;
-        showMessage(phase == 1 ? "MORVAX IS ANGRY!" : "MORVAX IS FURIOUS!", 2.0, QColor(220, 120, 255));
+        showMessage(QString(Story::bossName(boss.kind)) + (phase == 1 ? " IS ANGRY!" : " IS FURIOUS!"),
+                    2.0, QColor(220, 120, 255));
         if (phase == 1) {
             const Story::Page &mid = Story::midLine(level);
             if (mid.text) bark(mid.speaker, QString(mid.text), 4.0, true);
         } else {
-            bark(Story::PIP, "HE'S WEAKENING! HIS SHIELD IS BACK - BREAK THROUGH!", 4.0, true);
+            bark(Story::PIP, boss.kind == Story::BOSS_MORVAX
+                                 ? "HE'S WEAKENING! HIS SHIELD IS BACK - BREAK THROUGH!"
+                                 : "ALMOST THERE! BREAK THE SHIELD AND WAKE THEM UP!", 4.0, true);
         }
         // he rebuilds his shield wall, tougher each time
         for (int c = 2; c < COLS - 2; ++c) {
@@ -2668,9 +3146,11 @@ void GameWidget::bossHit(int damage)
             if (b.alive) continue;
             b.alive = true;
             b.solid = b.heart = b.bomb = b.ghost = false;
+            b.spark = b.bumper = b.lever = b.gate = b.regrow = false;
+            b.t = 0.0;
             b.hp = b.maxHp = phase + 1;
             ++bricksLeft;
-            spawnParticles(brickLeft(c) + BRICK_W / 2.0, brickTop(SHIELD_ROW) + 4, QColor(150, 70, 220), 4);
+            spawnParticles(brickLeft(SHIELD_ROW, c) + BRICK_W / 2.0, brickTop(SHIELD_ROW) + 4, QColor(150, 70, 220), 4);
         }
     }
 }
@@ -2702,12 +3182,12 @@ void GameWidget::updateBolts(double dt)
         if (o.y + 2 >= PADDLE_Y && o.y - 2 <= PADDLE_Y + PADDLE_H
                 && std::fabs(o.x - paddleX) <= paddleW / 2.0 + 2.0) {
             o.active = false;
-            freezeTimer = 1.2;
+            freezeTimer = boss.kind == Story::BOSS_GOLEM ? 1.0 : 1.2;
             combo = 0;
             shakeTimer = std::fmax(shakeTimer, 0.2);
             spawnParticles(o.x, PADDLE_Y, QColor(170, 230, 255), 14);
             sound.play(SoundManager::SFX_FREEZE);
-            showMessage("FROZEN!", 1.0, QColor(170, 230, 255));
+            showMessage(boss.kind == Story::BOSS_GOLEM ? "STUNNED!" : "FROZEN!", 1.0, QColor(170, 230, 255));
         }
     }
 }
@@ -2749,7 +3229,7 @@ void GameWidget::updatePowerUps(double dt)
                 sound.play(SoundManager::SFX_POWERUP);
                 spawnParticles(pu.x, PADDLE_Y, powerColor(pu.type), 10);
                 if (storyMode && rnd() < 0.25)
-                    bark(Story::PIP, PIP_POWER[std::rand() % 4], 2.5);
+                    bark(buddy(), PIP_POWER[std::rand() % 4], 2.5);
             }
             applyPowerUp(pu.type);
         }
@@ -2775,6 +3255,12 @@ void GameWidget::updateLasers(double dt)
             }
         }
         if (!l.active) continue;
+        const int sh = hitShade(l.x, l.y, 9.0, 6.0);
+        if (sh >= 0) {
+            l.active = false;
+            killShade(sh, false);
+            continue;
+        }
         if (boss.active && !boss.dying && l.x >= boss.x && l.x < boss.x + BOSS_W
                 && l.y >= boss.y && l.y < boss.y + BOSS_H) {
             l.active = false;
@@ -2785,8 +3271,8 @@ void GameWidget::updateLasers(double dt)
         bool hit = false;
         for (int r = 0; r < ROWS && !hit; ++r) {
             for (int c = 0; c < COLS && !hit; ++c) {
-                if (!bricks[r][c].alive || !ghostSolid(r, c)) continue;
-                if (l.x >= brickLeft(c) && l.x < brickLeft(c) + BRICK_W
+                if (!brickBlocks(r, c, true)) continue;
+                if (l.x >= brickLeft(r, c) && l.x < brickLeft(r, c) + BRICK_W
                         && l.y >= brickTop(r) && l.y < brickTop(r) + BRICK_H) {
                     l.active = false;
                     hit = true;
@@ -2837,6 +3323,8 @@ QColor GameWidget::brickColor(int r, int c) const
     if (b.heart) return QColor(0xd0, 0x40, 0x70);
     if (b.bomb)  return QColor(0xb8, 0x3a, 0x2a);
     if (b.ghost) return QColor(0xc4, 0xb8, 0xff);
+    if (b.spark) return QColor(0xe0, 0xa8, 0x30);
+    if (b.regrow) return QColor(0x4a, 0x22, 0x6e);
     if (b.hp >= 4) return QColor(0x96, 0x46, 0xdc);
     if (b.hp >= 3) return QColor(0xd9, 0x43, 0x3f);
     if (b.hp == 2) return QColor(0xe8, 0x9a, 0x2c);
@@ -2918,7 +3406,8 @@ void GameWidget::handleInfoKey(QKeyEvent *e)
         return;
     }
     if (state == HowTo && (k == Qt::Key_Left || k == Qt::Key_Right || k == Qt::Key_A || k == Qt::Key_D)) {
-        howToPage = 1 - howToPage;
+        const int dir = (k == Qt::Key_Left || k == Qt::Key_A) ? 2 : 1;
+        howToPage = (howToPage + dir) % 3;
         sound.play(SoundManager::SFX_WALL);
         return;
     }
@@ -3291,8 +3780,8 @@ void GameWidget::mousePressEvent(QMouseEvent *e)
         handleNameTap(toLogicalX(mouseXOf(e)), toLogicalY(mouseYOf(e)) - uiOffsetY());
         return;
     }
-    if (state == HowTo && howToPage == 0) {            // a tap turns to page 2, then goes back
-        howToPage = 1;
+    if (state == HowTo && howToPage < 2) {             // a tap turns the page, the last goes back
+        ++howToPage;
         sound.play(SoundManager::SFX_WALL);
         return;
     }
@@ -3396,6 +3885,14 @@ void GameWidget::drawHud(QPainter &p)
     drawText(p, QString("SCORE ") + QString::number(score), 4, 2, 1, QColor(255, 255, 255));
     drawText(p, QString("BEST ") + QString::number(best), 84, 2, 1, QColor(150, 160, 190));
 
+    // sparks saved in this level (story levels with cages)
+    if (storyMode && sparksTotal > 0) {
+        const int sx = PAUSE_BTN_X - 10 - lives * 9 - 22;
+        drawSprite(p, STAR3, 3, sx, 3, QColor(255, 225, 110));
+        drawText(p, QString::number(sparksSaved) + "/" + QString::number(sparksTotal), sx + 5, 2, 1,
+                 sparksLost > 0 ? QColor(255, 150, 120) : QColor(255, 225, 110));
+    }
+
     // pause button (top right): tap it for RESUME / RESTART / MAP / MAIN MENU
     {
         const bool down = state == Paused;
@@ -3449,6 +3946,28 @@ void GameWidget::drawHud(QPainter &p)
         drawText(p, "MUTE", PAUSE_BTN_X - 18, 9, 1, QColor(255, 110, 110));
 }
 
+// freed sparks (little glowing stars) and Morvax's shades
+void GameWidget::drawSparksAndShades(QPainter &p)
+{
+    for (int i = 0; i < MAX_SPARKS; ++i) {
+        const Spark &k = sparks[i];
+        if (!k.active) continue;
+        const int x = int(k.x), y = int(k.y);
+        const bool tw = int(k.t * 8.0) % 2 == 0;
+        p.fillRect(x - 3, y - 3, 7, 7, QColor(255, 220, 90, 60));          // glow
+        drawSprite(p, STAR7, 7, x - 3, y - 3, tw ? QColor(255, 240, 150) : QColor(255, 210, 80));
+        p.fillRect(x - 1, y - 1, 1, 1, QColor(60, 40, 10));                // two happy eyes
+        p.fillRect(x + 1, y - 1, 1, 1, QColor(60, 40, 10));
+    }
+    for (int i = 0; i < MAX_SHADES; ++i) {
+        const Shade &s = shades[i];
+        if (!s.active) continue;
+        if (s.life < 2.0 && int(animTime * 12.0) % 2 == 0) continue;     // flickers out
+        const bool up = int(s.t * 6.0) % 2 == 0;
+        drawPixelArt(p, up ? SHADE_A : SHADE_B, 6, int(s.x) - 9, int(s.y) - 6, 2, SHADE_PAL, 3);
+    }
+}
+
 // a speech bubble near the bottom: Pip, the Elder or Morvax talking mid-game
 void GameWidget::drawBark(QPainter &p)
 {
@@ -3458,8 +3977,14 @@ void GameWidget::drawBark(QPainter &p)
     const int bh = 8 + n * 7 > 20 ? 8 + n * 7 : 20;
     const int bx = LEFT + 2, bw = RIGHT - LEFT - 4;
     const int by = int(PADDLE_Y) - 20 - bh;
-    const QColor acc = barkSpeaker == Story::MORVAX ? QColor(200, 90, 255)
-                     : (barkSpeaker == Story::ELDER ? QColor(110, 210, 120) : QColor(255, 220, 90));
+    QColor acc(255, 220, 90);
+    switch (barkSpeaker) {
+    case Story::MORVAX:  acc = QColor(200, 90, 255);  break;
+    case Story::ELDER:   acc = QColor(110, 210, 120); break;
+    case Story::SOLGRIM: acc = QColor(200, 170, 110); break;
+    case Story::GLACIA:  acc = QColor(120, 210, 255); break;
+    default: break;
+    }
     p.fillRect(bx, by, bw, bh, QColor(8, 10, 26, 205));
     p.fillRect(bx, by, bw, 1, acc);
     p.fillRect(bx, by + bh - 1, bw, 1, acc.darker(200));
@@ -3577,9 +4102,19 @@ void GameWidget::renderFrame()
     for (int i = 0; i < MAX_BOLTS; ++i) {
         if (!bolts[i].active) continue;
         const int x = int(bolts[i].x), y = int(bolts[i].y);
-        p.fillRect(x - int(bolts[i].vx * 0.04), y - int(bolts[i].vy * 0.04), 1, 1, QColor(110, 50, 160));
-        p.fillRect(x - 1, y - 1, 3, 3, QColor(170, 90, 240));
-        p.fillRect(x, y, 1, 1, QColor(20, 5, 30));
+        if (boss.kind == Story::BOSS_GOLEM) {         // a tumbling rock
+            p.fillRect(x - 2, y - 1, 5, 3, QColor(140, 120, 90));
+            p.fillRect(x - 1, y - 2, 3, 5, QColor(140, 120, 90));
+            p.fillRect(x - 1, y - 1, 1, 1, QColor(190, 170, 130));
+            p.fillRect(x + 1, y + 1, 1, 1, QColor(70, 55, 40));
+        } else if (boss.kind == Story::BOSS_WYRM) {   // an ice shard
+            p.fillRect(x, y - 3, 1, 6, QColor(220, 250, 255));
+            p.fillRect(x - 1, y - 1, 3, 3, QColor(120, 210, 255));
+        } else {
+            p.fillRect(x - int(bolts[i].vx * 0.04), y - int(bolts[i].vy * 0.04), 1, 1, QColor(110, 50, 160));
+            p.fillRect(x - 1, y - 1, 3, 3, QColor(170, 90, 240));
+            p.fillRect(x, y, 1, 1, QColor(20, 5, 30));
+        }
     }
 
     // missiles: a small rocket with a flickering flame
@@ -3665,6 +4200,7 @@ void GameWidget::renderFrame()
     drawHud(p);
 
     // in-game dialogue and the floating message
+    drawSparksAndShades(p);
     if (state == Playing) drawBark(p);
     if (messageTimer > 0.0 && state == Playing)
         drawTextCentered(p, message, 170 + uiOffsetY(), 2, messageColor);
@@ -3690,6 +4226,9 @@ void GameWidget::renderFrame()
             drawTextCentered(p, Story::level(level).name, 170, 1, chapterColor(Story::chapterOf(level)));
         drawTextCentered(p, TOUCH_UI ? "TWIST THE PHONE OR TAP TO LAUNCH" : "PRESS SPACE OR CLICK TO LAUNCH", 182, 1, QColor(200, 210, 230));
         drawTextCentered(p, TOUCH_UI ? "II (TOP RIGHT): PAUSE AND MENU" : "ESC OR P: PAUSE AND MENU", 194, 1, QColor(120, 130, 170));
+        if (storyMode && Story::level(level).tip)     // what is new in this level
+            drawTextCentered(p, Story::level(level).tip, 128, 1,
+                             blinkOn ? QColor(255, 225, 110) : QColor(255, 255, 255));
         break;
     case Paused:
         drawOverlayScreen(p, "PAUSED", QColor(255, 220, 90),
@@ -3736,12 +4275,23 @@ void GameWidget::drawBricks(QPainter &p)
             const Brick &b = bricks[r][c];
             if (!b.alive) continue;
             int kind = BK_NORMAL;
-            if (b.solid)      kind = BK_SOLID;
-            else if (b.heart) kind = BK_HEART;
-            else if (b.bomb)  kind = BK_BOMB;
-            else if (b.ghost) kind = BK_GHOST;
-            drawBrickCell(p, brickLeft(c), brickTop(r), brickColor(r, c), kind,
-                          kind == BK_NORMAL && b.hp < b.maxHp, !ghostSolid(r, c), blink);
+            if (b.bumper)      kind = BK_BUMPER;
+            else if (b.lever)  kind = BK_LEVER;
+            else if (b.gate)   kind = BK_GATE;
+            else if (b.solid)  kind = BK_SOLID;
+            else if (b.heart)  kind = BK_HEART;
+            else if (b.bomb)   kind = BK_BOMB;
+            else if (b.ghost)  kind = BK_GHOST;
+            else if (b.spark)  kind = BK_SPARK;
+            else if (b.regrow) kind = BK_REGROW;
+            bool faded = !ghostSolid(r, c);
+            bool flick = blink;
+            if (b.gate) {                             // open gates; they flicker before closing
+                faded = gatesTimer > 0.0 && !(gatesTimer < 1.5 && int(animTime * 10.0) % 2 == 0);
+                flick = false;
+            }
+            drawBrickCell(p, brickLeft(r, c), brickTop(r), brickColor(r, c), kind,
+                          kind == BK_NORMAL && b.hp < b.maxHp, faded, flick, b.t);
         }
     }
 }
@@ -3766,6 +4316,22 @@ void GameWidget::drawBoss(QPainter &p)
                    QBrush(boss.phase >= 2 ? QColor(160, 30, 60) : QColor(70, 20, 110), Qt::Dense5Pattern));
 
     if (boss.dying && int(animTime * 20.0) % 2 == 0) return;   // blinks while exploding
+    if (boss.kind == Story::BOSS_GOLEM || boss.kind == Story::BOSS_WYRM) {
+        static char golem[16][33], wyrm[16][33];
+        static const char *gRows[16], *wRows[16];
+        static bool built = false;
+        if (!built) {
+            mirrorRows(GOLEM_HALF, golem);
+            mirrorRows(WYRM_HALF, wyrm);
+            for (int r = 0; r < 16; ++r) { gRows[r] = golem[r]; wRows[r] = wyrm[r]; }
+            built = true;
+        }
+        if (boss.kind == Story::BOSS_GOLEM)
+            drawPixelArt(p, gRows, 16, x, y, 1, GOLEM_PAL, 5, boss.hitFlash > 0.0);
+        else
+            drawPixelArt(p, wRows, 16, x, y, 1, WYRM_PAL, 5, boss.hitFlash > 0.0);
+        return;
+    }
     drawPixelArt(p, BOSS_ART, 16, x, y, 1, BOSS_PAL, 7, boss.hitFlash > 0.0);
 }
 
@@ -3798,7 +4364,8 @@ void GameWidget::drawStoryClear(QPainter &p)
     const bool on = int(animTime * 4.0) % 2 == 0;
     dimScreen(p);
     if (isBossLevel())
-        drawTextCentered(p, "MORVAX DEFEATED!", 52, 2, QColor(255, 220, 90));
+        drawTextCentered(p, boss.kind == Story::BOSS_MORVAX ? "MORVAX DEFEATED!" : "GUARDIAN FREED!",
+                         52, 2, QColor(255, 220, 90));
     else
         drawTextCentered(p, "LEVEL CLEAR!", 52, 3, QColor(255, 220, 90));
 
@@ -3815,16 +4382,20 @@ void GameWidget::drawStoryClear(QPainter &p)
     }
 
     drawTextCentered(p, QString("SCORE ") + QString::number(score), 104, 2, QColor(255, 255, 255));
-    drawTextCentered(p, QString("CLEAR BONUS +") + QString::number(lastBonus), 122, 1, QColor(200, 210, 230));
+    drawTextCentered(p, QString("CLEAR BONUS +") + QString::number(lastBonus), 120, 1, QColor(200, 210, 230));
+    if (sparksTotal > 0)
+        drawTextCentered(p, QString("SPARKS SAVED ") + QString::number(sparksSaved) + "/" + QString::number(sparksTotal),
+                         142, 1, sparksSaved >= sparksTotal ? QColor(255, 225, 110) : QColor(255, 150, 120));
     if (newBest)
-        drawTextCentered(p, "NEW BEST!", 134, 1, on ? QColor(255, 220, 90) : QColor(255, 255, 255));
+        drawTextCentered(p, "NEW BEST!", 131, 1, on ? QColor(255, 220, 90) : QColor(255, 255, 255));
     else
-        drawTextCentered(p, QString("BEST ") + QString::number(storyBest[level]), 134, 1, QColor(150, 160, 190));
+        drawTextCentered(p, QString("BEST ") + QString::number(storyBest[level]), 131, 1, QColor(150, 160, 190));
     if (starsEarned < 3)
-        drawTextCentered(p, "CLEAR WITHOUT LOSING A LIFE FOR 3 STARS", 148, 1, QColor(120, 130, 170));
+        drawTextCentered(p, sparksTotal > 0 ? "3 STARS: SAVE EVERY SPARK, LOSE NO LIFE"
+                                            : "CLEAR WITHOUT LOSING A LIFE FOR 3 STARS", 153, 1, QColor(120, 130, 170));
 
     if (endLock <= 0.0) {
-        drawTextCentered(p, TOUCH_UI ? "TAP TO CONTINUE" : "SPACE: CONTINUE   R: REPLAY", 164, 1, on ? QColor(255, 220, 90) : QColor(200, 210, 230));
+        drawTextCentered(p, TOUCH_UI ? "TAP TO CONTINUE" : "SPACE: CONTINUE   R: REPLAY", 168, 1, on ? QColor(255, 220, 90) : QColor(200, 210, 230));
     }
 }
 
@@ -3966,7 +4537,7 @@ void GameWidget::drawHowToScreen(QPainter &p)
     const QColor txt(200, 210, 230), gold(255, 220, 90), dim(150, 160, 190);
 
     drawTextCentered(p, "HOW TO PLAY", 26, 2, gold);
-    drawText(p, QString::number(howToPage + 1) + "/2", RIGHT - 16, 30, 1, QColor(120, 130, 170));
+    drawText(p, QString::number(howToPage + 1) + "/3", RIGHT - 16, 30, 1, QColor(120, 130, 170));
 
     if (howToPage == 0) {
         drawTextCentered(p, TOUCH_UI ? "MOVE: TILT THE PHONE OR DRAG" : "MOVE: MOUSE OR ARROWS OR A/D", 44, 1, txt);
@@ -3992,6 +4563,30 @@ void GameWidget::drawHowToScreen(QPainter &p)
             drawText(p, rows[i].label, 46, y + 1, 1, txt);
         }
         drawTextCentered(p, "STORY: 3 STARS = NO LIVES LOST", 206, 1, dim);
+    } else if (howToPage == 1) {
+        drawTextCentered(p, "SPECIAL BRICKS", 44, 1, QColor(255, 255, 255));
+        struct Row { QColor col; int kind; bool faded; double fx; const char *l1; const char *l2; };
+        const Row rows[5] = {
+            { QColor(0xe0, 0xa8, 0x30), BK_SPARK,  false, 0.0, "SPARK CAGE", "BREAK IT, THEN CATCH THE SPARK" },
+            { QColor(0x7a, 0x80, 0x92), BK_BUMPER, false, int(animTime * 2.0) % 2 ? 1.0 : 0.0,
+                                                               "BUMPER", "BOUNCES YOUR ORB LIKE PINBALL" },
+            { QColor(0x7a, 0x80, 0x92), BK_LEVER,  false, int(animTime) % 2 ? 1.0 : 0.0,
+                                                               "LEVER", "HIT IT TO OPEN THE GATES" },
+            { QColor(0x7a, 0x80, 0x92), BK_GATE,   int(animTime) % 2 == 1, 0.0,
+                                                               "CRYSTAL GATE", "STOPS THE ORB GOING UP" },
+            { QColor(0x4a, 0x22, 0x6e), BK_REGROW, false, 0.0, "SHADOW BRICK", "GROWS BACK IF YOU ARE SLOW" }
+        };
+        for (int i = 0; i < 5; ++i) {
+            const int y = 58 + i * 22;
+            drawBrickCell(p, 20, y, rows[i].col, rows[i].kind, false, rows[i].faded,
+                          int(animTime * 6.0) % 2 == 0, rows[i].fx);
+            drawText(p, rows[i].l1, 42, y, 1, QColor(255, 225, 110));
+            drawText(p, rows[i].l2, 42, y + 8, 1, txt);
+        }
+        drawPixelArt(p, int(animTime * 6.0) % 2 ? SHADE_A : SHADE_B, 6, 23, 170, 1, SHADE_PAL, 3);
+        drawText(p, "SHADE", 42, 168, 1, QColor(255, 150, 150));
+        drawText(p, "DROPS CURSES - KNOCK IT DOWN!", 42, 176, 1, txt);
+        drawTextCentered(p, "SOME ROWS SWAY - TIME YOUR SHOTS", 196, 1, dim);
     } else {
         drawText(p, "CATCH THESE", 16, 40, 1, QColor(120, 230, 120));
         for (int t = 0; t < PD_TINY; ++t) {          // two columns of power-ups
@@ -4407,7 +5002,8 @@ void GameWidget::drawMapScreen(QPainter &p)
     } else {
         // best score on the left, difficulty pips on the right
         drawText(p, QString("BEST ") + QString::number(storyBest[mapSel]), 10, mapPanelY() + 14, 1, acc);
-        drawText(p, def.boss ? "FINAL QUEST" : "DIFFICULTY", 118, mapPanelY() + 14, 1, QColor(150, 160, 190));
+        drawText(p, def.boss == Story::BOSS_MORVAX ? "FINAL QUEST" : (def.boss ? "GUARDIAN" : "DIFFICULTY"),
+                 118, mapPanelY() + 14, 1, QColor(150, 160, 190));
         const int diff = 1 + (mapSel - 1) / 3;                  // 1 .. 5
         if (!def.boss)
             for (int k = 0; k < 5; ++k)
@@ -4468,9 +5064,13 @@ void GameWidget::drawSceneScreen(QPainter &p)
         const bool shard = level % Story::LEVELS_PER_CHAPTER == 0;
         drawTextCentered(p, shard ? QString(Story::chapter(ch).shard) + " RECOVERED!" : QString("LEVEL CLEAR!"),
                          30, 2, QColor::fromHsv(int(animTime * 90) % 360, 120, 255));
-    } else if (Story::level(level).boss) {
+    } else if (Story::level(level).boss == Story::BOSS_MORVAX) {
         drawTextCentered(p, "FINAL QUEST", 28, 2, on ? QColor(255, 90, 120) : QColor(255, 200, 210));
         drawTextCentered(p, Story::level(level).name, 46, 1, QColor(255, 255, 255));
+    } else if (Story::level(level).boss) {
+        drawTextCentered(p, "GUARDIAN BATTLE", 28, 2, on ? QColor(255, 200, 90) : QColor(255, 240, 200));
+        drawTextCentered(p, QString(Story::bossName(Story::level(level).boss)) + " - " + Story::level(level).name,
+                         46, 1, QColor(255, 255, 255));
     } else if ((level - 1) % Story::LEVELS_PER_CHAPTER == 0) {
         drawTextCentered(p, QString("CHAPTER ") + romanNumeral(ch), 26, 2, acc.lighter(130));
         drawTextCentered(p, Story::chapter(ch).name, 44, 1, QColor(255, 255, 255));

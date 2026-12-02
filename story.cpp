@@ -10,8 +10,13 @@ const Chapter CHAPTER_LIST[CHAPTERS] = {
     { "SHADOW SPIRE",    "STAR SHARD", 0xc060ff }
 };
 
-// Difficulty rises slowly: faster ball, narrower paddle, fewer helpful
-// capsules and more curses. New brick types are introduced one at a time.
+const unsigned ROW3 = 1u << 3, ROW4 = 1u << 4, ROW5 = 1u << 5, ROW6 = 1u << 6;
+
+// Every level adds one new idea, taught by its tip and its intro:
+//   1 sparks   2 bumpers   3 swaying rows   4 bombs   5 GUARDIAN: Solgrim
+//   6 ice floes   7 ghosts   8 levers + gates   9 moving bumpers
+//   10 GUARDIAN: Glacia   11 shades   12 shadow bricks   13-14 everything
+//   15 Morvax
 const Level LEVEL_LIST[LEVELS] = {
     // ------------------------------------------------------------------
     // CHAPTER I - SUNLIT MEADOW
@@ -19,161 +24,188 @@ const Level LEVEL_LIST[LEVELS] = {
     { "FIRST LIGHT",
       { "............",
         "............",
-        "...111111...",
+        "...11S111...",
         "..11111111..",
-        ".1111111111.",
+        ".1S111111S1.",
         "..11111111..",
         "............",
         "............" },
-      105.0, 40.0, 26, 0, false,
+      105.0, 40.0, 26, 0, NO_BOSS, 0, 0,
+      "BREAK THE GOLD CAGES AND CATCH THE SPARKS!",
       { { NARRATOR, "LONG AGO THE PRISM HEART FILLED THE KINGDOM OF LUMINA WITH LIGHT. "
                     "ITS GLOW KEPT THE FIELDS GREEN AND THE NIGHTS SAFE." },
-        { NARRATOR, "THEN MORVAX THE SHADOW WEAVER SHATTERED IT, AND LOCKED THE LIGHT AWAY "
-                    "INSIDE WALLS OF ENCHANTED BRICK." },
+        { NARRATOR, "THEN MORVAX THE SHADOW WEAVER SHATTERED IT. HE SEALED THE LIGHT IN "
+                    "WALLS OF ENCHANTED BRICK, AND CAGED THE LIVING SPARKS OF LUMINA." },
         { ELDER,    "WAKE UP, WARDEN! YOU ARE THE LAST ONE WHO CAN WIELD THE SPARK ORB. "
-                    "BREAK THE WALLS AND SET THE LIGHT FREE!" } },
-      {} },
+                    "BREAK THE WALLS AND SET THE LIGHT FREE!" },
+        { ELDER,    "SEE THE GOLDEN CAGES? A SPARK IS TRAPPED IN EACH. BREAK THE CAGE, "
+                    "THEN CATCH THE SPARK BEFORE IT FALLS INTO THE DARK." } },
+      { { PIP,      "WHEEE! I'M FREE! I'M PIP - YOU JUST SAVED ME! THE OTHER SPARKS "
+                    "ARE MY FAMILY... WILL YOU HELP ME FIND THEM?" } } },
 
     { "MEADOW PATH",
       { "............",
         "11111..11111",
-        "12221..12221",
+        "12S21..12S21",
         "11111..11111",
         "............",
-        "..11111111..",
-        "..12222221..",
+        "..O......O..",
+        "............",
         "............" },
-      110.0, 38.0, 25, 0, false,
-      { { PIP, "HI! I'M PIP, A LITTLE SPARK YOU FREED BACK THERE. "
-               "I'LL TAG ALONG - THIS MEADOW IS FULL OF TRAPPED LIGHT!" },
-        { PIP, "ORANGE BRICKS ARE TOUGHER. YOU HAVE TO HIT THEM TWICE." } },
+      110.0, 38.0, 26, 0, NO_BOSS, 0, 0,
+      "BUMPERS BOUNCE THE ORB - AIM FOR THEM!",
+      { { PIP, "THE MEADOW PATH! MY BROTHERS ARE CAGED UP AHEAD. "
+               "ORANGE BRICKS ARE TOUGH - HIT THEM TWICE." },
+        { PIP, "OOH, AND THOSE ROUND FLOWER BUMPERS? THEY BOUNCE YOUR ORB LIKE CRAZY. FUN!" } },
       {} },
 
     { "WILDFLOWER HILL",
       { "....2H22....",
         "...211112...",
-        "..21111112..",
+        "..21S11S12..",
         ".2111111112.",
-        "211111111112",
-        ".2111111112.",
-        "..21111112..",
-        "...222222..." },
-      115.0, 36.0, 24, 15, false,
+        "............",
+        "..22222222..",
+        "...111111...",
+        "............" },
+      115.0, 36.0, 24, 15, NO_BOSS, ROW5 | ROW6, 0,
+      "SWAYING ROWS! TIME YOUR SHOTS. DODGE SKULLS.",
       { { MORVAX, "WHO DARES TOUCH MY WALLS? A CHILD WITH A PADDLE? HOW AMUSING." },
-        { PIP,    "SEE THE RED CAPSULES WITH A SKULL? THOSE ARE HIS CURSES. "
-                  "DODGE THEM - DON'T CATCH THEM!" } },
+        { PIP,    "THAT'S HIM - MORVAX! SEE THE CAPSULES WITH A SKULL? "
+                  "THOSE ARE HIS CURSES. DODGE THEM!" },
+        { PIP,    "AND THE WIND UP HERE MAKES SOME BRICKS SWAY. WATCH THEM MOVE, THEN STRIKE." } },
       { { MORVAX, "HMPH. A LUCKY CHILD. ENJOY YOUR MEADOW WHILE IT LASTS." },
         { PIP,    "HE SOUNDED WORRIED, DIDN'T HE? HE DID. I HEARD IT!" } } },
 
     { "POWDER KEGS",
       { "............",
         "111111111111",
-        "1B111BB111B1",
+        "1B11S1B11S1B",
         "111111111111",
         "............",
-        "222222222222",
-        "22B222222B22",
+        ".2222222222.",
+        ".22B2SS2B22.",
         "............" },
-      120.0, 36.0, 22, 20, false,
+      120.0, 36.0, 24, 18, NO_BOSS, ROW5 | ROW6, 0,
+      "HIT A BOMB TO BLOW UP EVERYTHING AROUND IT",
       { { ELDER, "CAREFUL! THE DARK BRICKS WITH A FUSE ARE FIRE-POWDER. "
                  "ONE HIT AND THEY BLOW UP EVERYTHING AROUND THEM." },
-        { PIP,   "SO... WE WANT TO HIT THEM. A LOT. RIGHT?" } },
+        { PIP,   "SO... WE WANT TO HIT THEM. A LOT. RIGHT? "
+                 "JUST CATCH MY COUSINS WHEN THEIR CAGES POP!" } },
       {} },
 
     { "THE SUN GATE",
-      { "..33333333..",
-        ".2222222222.",
-        "21111BB11112",
-        "211#1111#112",
-        "211111111112",
-        ".2222222222.",
+      { "............",
+        "............",
+        "............",
         "..22222222..",
+        "#2S1O..O1S2#",
+        ".1111111111.",
+        "............",
         "............" },
-      125.0, 36.0, 22, 20, false,
-      { { PIP,   "I CAN FEEL IT... THE FIRST PRISM SHARD IS BEHIND THIS GATE!" },
-        { ELDER, "THE GRAY STONES CANNOT BE BROKEN. USE THEM TO BOUNCE YOUR ORB." } },
-      { { NARRATOR, "THE GATE CRUMBLES. A WARM GOLDEN LIGHT RISES INTO THE SKY: "
+      115.0, 38.0, 26, 10, BOSS_GOLEM, ROW5, 0,
+      "SOLGRIM'S ROCKS STUN YOUR PADDLE - DODGE!",
+      { { NARRATOR, "THE SUN GATE RISES OVER THE MEADOW. BEFORE IT STANDS SOLGRIM, THE STONE "
+                    "GOLEM WHO GUARDED LUMINA FOR A THOUSAND YEARS." },
+        { ELDER,    "MORVAX HAS POISONED HIS HEART WITH SHADOW. DO NOT HATE HIM, WARDEN. "
+                    "STRIKE HIM WITH LIGHT AND WAKE HIM UP!" },
+        { SOLGRIM,  "NONE... SHALL... PASS. THE MASTER... COMMANDS... IT." } },
+      { { SOLGRIM,  "THE SHADOW... LIFTS. WARDEN... I REMEMBER NOW. "
+                    "FORGIVE ME, AND TAKE WHAT I GUARDED." },
+        { NARRATOR, "THE GATE OPENS. A WARM GOLDEN LIGHT RISES INTO THE SKY: "
                     "THE SUN SHARD IS FREE!" },
-        { ELDER,    "THE MEADOW BREATHES AGAIN. BUT THE NEXT SHARD LIES DEEP "
-                    "BENEATH THE MOUNTAINS, IN THE CRYSTAL CAVERNS." } } },
+        { ELDER,    "THE MEADOW BREATHES AGAIN. THE NEXT SHARD LIES DEEP BENEATH "
+                    "THE MOUNTAINS, IN THE CRYSTAL CAVERNS." } } },
 
     // ------------------------------------------------------------------
     // CHAPTER II - CRYSTAL CAVERNS
     // ------------------------------------------------------------------
     { "FROZEN DESCENT",
-      { "1.1.1.1.1.1.",
-        ".1.1.1.1.1.1",
-        "2.2.2.2.2.2.",
-        ".2.2.2.2.2.2",
-        "3.3.3.3.3.3.",
-        ".3.3.3.3.3.3",
+      { "............",
+        "..11111111..",
+        "...22S222...",
+        "..33333333..",
+        "...22222S...",
+        "..11S11111..",
         "............",
         "............" },
-      130.0, 34.0, 20, 25, false,
-      { { NARRATOR, "BENEATH THE MOUNTAINS THE CRYSTAL CAVERNS GLITTER, COLD AND SILENT." },
-        { MORVAX,   "YOU FOUND ONE SHARD. HOW BRAVE. YOU WILL NEVER LEAVE MY CAVERNS." } },
+      128.0, 36.0, 24, 22, NO_BOSS, 0x3eu, 0,
+      "THE ICE FLOES DRIFT. WAIT FOR YOUR OPENING.",
+      { { NARRATOR, "BENEATH THE MOUNTAINS THE CRYSTAL CAVERNS GLITTER, COLD AND SILENT. "
+                    "FLOES OF ICE DRIFT IN THE DARK." },
+        { MORVAX,   "YOU FREED MY GOLEM? HOW BRAVE. YOU WILL NEVER LEAVE MY CAVERNS." } },
       {} },
 
     { "GHOST LIGHTS",
       { "............",
         "GGGG....GGGG",
-        "G22G....G22G",
+        "GS2G....G2SG",
         "GGGG....GGGG",
         "....GGGG....",
-        "....G22G....",
+        "....GS2G....",
         "....GGGG....",
-        "111111111111" },
-      135.0, 34.0, 20, 25, false,
+        "O1111111111O" },
+      132.0, 34.0, 22, 25, NO_BOSS, 0, 0,
+      "GHOST BRICKS FADE: STRIKE WHEN THEY ARE SOLID",
       { { PIP, "WHOA, THESE PALE BRICKS FLICKER IN AND OUT! YOUR ORB "
                "PASSES RIGHT THROUGH THEM WHILE THEY ARE FADED." },
-        { PIP, "WAIT UNTIL THEY ARE SOLID, THEN STRIKE!" } },
+        { PIP, "MY SISTERS ARE IN THERE! WAIT UNTIL THE GHOSTS ARE SOLID, THEN STRIKE!" } },
       { { NARRATOR, "AS THE GHOST LIGHTS FADE, SOFT VOICES ECHO THROUGH THE CAVE: "
                     "THE LOST SPARKS OF LUMINA, THANKING THEIR WARDEN." },
         { PIP,      "THEY'RE MY FAMILY... YOU'RE BRINGING THEM HOME!" } } },
 
-    { "CRYSTAL TEETH",
-      { "#3........3#",
-        "#33......33#",
-        "#333....333#",
-        "#2B222222B2#",
-        "#2222222222#",
-        "..2.2..2.2..",
-        "..1.1..1.1..",
+    { "CRYSTAL VAULT",
+      { "............",
+        "#3S33SS33S3#",
+        "#3333333333#",
+        "#XXXXXXXXXX#",
+        "............",
+        "22B222222B22",
+        "2222K..K2222",
         "............" },
-      140.0, 34.0, 19, 30, false,
-      { { ELDER, "MORVAX'S CURSES GROW STRONGER DOWN HERE. SOME EVEN BRING DARKNESS. "
-                 "WATCH EVERY FALLING CAPSULE." } },
+      136.0, 34.0, 22, 25, NO_BOSS, 0, 0,
+      "HIT A LEVER TO OPEN THE CRYSTAL GATES",
+      { { ELDER, "A CRYSTAL VAULT! MORVAX LOCKED FOUR SPARKS BEHIND GATES. "
+                 "YOUR ORB CAN FALL THROUGH THEM, BUT NEVER RISE." },
+        { PIP,   "SEE THE LEVERS? HIT ONE AND THE GATES OPEN FOR A FEW SECONDS. "
+                 "QUICK, BEFORE THEY SHUT!" } },
       {} },
 
     { "MIRROR HALLS",
       { "GGGGGGGGGGGG",
         "3.3.3..3.3.3",
         "BGGGGGGGGGGB",
-        "3.3.3..3.3.3",
-        "GGGGGGGGGGGG",
-        "222222222222",
-        "2#2#2..2#2#2",
+        "3.3S3..3S3.3",
+        "............",
+        ".2222222222.",
+        "..2O2..2O2..",
         "............" },
-      145.0, 34.0, 19, 30, false,
-      { { PIP, "THE WALLS ARE GETTING THICKER. IF YOU SEE A FIREBALL, GRAB IT - "
-               "IT BURNS RIGHT THROUGH BRICKS!" } },
+      140.0, 34.0, 22, 28, NO_BOSS, ROW5 | ROW6, 0,
+      "MOVING BUMPERS! USE THEM TO REACH THE TOP",
+      { { PIP,   "MIRRORS EVERYWHERE... AND THE BUMPERS ARE MOVING! "
+                 "I SEE SO MANY PIPS. HI, PIPS!" },
+        { ELDER, "IF YOU SEE A FIREBALL, GRAB IT - IT BURNS RIGHT THROUGH BRICKS." } },
       {} },
 
     { "THE MOON GATE",
-      { "H#3333333333",
-        "#33322223333",
-        "333221122333",
-        "322111111223",
-        "332B1111B233",
-        "333222222333",
-        "#2222222222#",
+      { "............",
+        "............",
+        "............",
+        "..33333333..",
+        "#3S2O22O2S3#",
+        ".2222222222.",
+        "............",
         "............" },
-      150.0, 34.0, 18, 30, false,
-      { { PIP,   "THE MOON SHARD IS SINGING... CAN YOU HEAR IT? IT'S RIGHT HERE!" },
-        { ELDER, "A HEART IS SEALED IN THE CORNER. ONLY A SHOT FROM ABOVE CAN REACH IT." } },
-      { { NARRATOR, "SILVER LIGHT FLOODS THE CAVERNS. THE MOON SHARD IS FREE!" },
-        { ELDER,    "TWO SHARDS SHINE AGAIN. ONLY THE STAR SHARD REMAINS - "
-                    "AND MORVAX KEEPS IT AT THE TOP OF HIS SHADOW SPIRE." },
+      135.0, 36.0, 26, 15, BOSS_WYRM, ROW5, 0,
+      "GLACIA SPITS ICE: KEEP MOVING!",
+      { { NARRATOR, "AT THE HEART OF THE CAVERNS COILS GLACIA, THE CRYSTAL WYRM. "
+                    "HER SONG ONCE MADE THE MOON SHARD SHINE." },
+        { GLACIA,   "SSSO... THE LITTLE LIGHT COMESSS. MY MASSSTER SAYS YOU MUST FREEZE." },
+        { PIP,      "SHE'S UNDER HIS SPELL, JUST LIKE SOLGRIM WAS. WAKE HER UP, WARDEN!" } },
+      { { GLACIA,   "MY MIND IS CLEAR AGAIN... THANK YOU, LITTLE ONE. THE MOON SHARD IS YOURS." },
+        { NARRATOR, "SILVER LIGHT FLOODS THE CAVERNS. THE MOON SHARD IS FREE!" },
+        { ELDER,    "ONLY THE STAR SHARD REMAINS - AND MORVAX KEEPS IT AT THE TOP "
+                    "OF HIS SHADOW SPIRE." },
         { MORVAX,   "COME THEN, LITTLE WARDEN. CLIMB MY SPIRE. I WILL BE WAITING." } } },
 
     // ------------------------------------------------------------------
@@ -182,57 +214,63 @@ const Level LEVEL_LIST[LEVELS] = {
     { "OBSIDIAN STAIRS",
       { "44........44",
         "3344....4433",
-        "223344443322",
+        "2233S44S3322",
         "112233332211",
         "..11222211..",
         "....1111....",
         "............",
         "............" },
-      155.0, 32.0, 17, 35, false,
-      { { NARRATOR, "A BLACK TOWER PIERCES THE STORM CLOUDS. EVERY FLOOR IS GUARDED "
-                    "BY WALLS OF OBSIDIAN." },
-        { PIP,      "PURPLE BRICKS TAKE FOUR HITS. DEEP BREATHS, WARDEN." } },
+      145.0, 34.0, 20, 30, NO_BOSS, 0, 7,
+      "SHADES DROP CURSES - HIT THEM WITH THE ORB!",
+      { { NARRATOR, "A BLACK TOWER PIERCES THE STORM CLOUDS. SHADES - STOLEN LIGHT, "
+                    "TWISTED INTO SERVANTS - CIRCLE ITS FLOORS." },
+        { PIP,      "THE SHADES DROP CURSES! KNOCK THEM OUT OF THE AIR. "
+                    "AND PURPLE BRICKS TAKE FOUR HITS. DEEP BREATHS." } },
       {} },
 
     { "STORMWALL",
-      { "333333333333",
-        "##.######.##",
-        "2G2G2G2G2G2G",
+      { "2R2R2RR2R2R2",
+        "##X##XX##X##",
+        "2S2G2G2G2S2G",
         "G2G2G2G2G2G2",
         "..##....##..",
-        "1B11111111B1",
+        "1B11K..K11B1",
         "111111111111",
         "............" },
-      160.0, 32.0, 17, 35, false,
-      { { MORVAX, "TURN BACK. THE DARK IS PATIENT, AND YOUR LIGHT IS SO VERY SMALL." },
-        { PIP,    "THE ONLY WAY UP IS THROUGH THOSE NARROW GAPS. AIM CAREFULLY!" } },
-      { { MORVAX, "ENOUGH! EVERY WALL YOU BREAK, I WILL BUILD TWICE AS HIGH!" },
+      150.0, 32.0, 20, 32, NO_BOSS, 0, 10,
+      "SHADOW BRICKS GROW BACK! BE QUICK.",
+      { { MORVAX, "TURN BACK. EVERY WALL YOU BREAK, MY SHADOW BUILDS AGAIN." },
+        { ELDER,  "THE DARK BRICKS WITH AN EYE REGROW IF YOU ARE SLOW. USE THE "
+                  "LEVERS TO REACH THEM, AND KEEP UP THE PACE!" } },
+      { { MORVAX, "ENOUGH! WHY WON'T YOU STOP?!" },
         { ELDER,  "HIS VOICE SHAKES, WARDEN. THE SPIRE ITSELF IS STARTING TO CRACK." } } },
 
     { "THE LONG DARK",
       { "4.4.4.4.4.4.",
         ".3.3.3.3.3.3",
         "G.G.G.G.G.G.",
-        ".G.G.G.G.G.G",
+        ".R2R2SS2R2R.",
         "2B22222222B2",
-        "222222222222",
-        "#..#.##.#..#",
+        "............",
+        "..O..OO..O..",
         "............" },
-      165.0, 32.0, 16, 40, false,
-      { { ELDER, "DO NOT LISTEN TO HIM, WARDEN. EVERY SPARK OF LIGHT YOU FREED "
-                 "STANDS BEHIND YOU NOW." } },
+      155.0, 32.0, 20, 35, NO_BOSS, ROW3, 8,
+      "SHADES, SHADOW BRICKS, DARKNESS. STAY CALM.",
+      { { ELDER, "DO NOT LISTEN TO HIM, WARDEN. EVERY SPARK YOU FREED STANDS BEHIND YOU NOW." },
+        { PIP,   "WE'RE ALL HERE! ALL MY FAMILY IS CHEERING FOR YOU!" } },
       {} },
 
     { "THE LAST GATE",
       { "H#44444444#H",
-        "##33333333##",
+        "##3S3333S3##",
         "3B33333333B3",
-        "222GGGGGG222",
-        "222222222222",
-        "1#1#1..1#1#1",
-        "111111111111",
-        "............" },
-      170.0, 32.0, 16, 40, false,
+        "#XXXGGGGXXX#",
+        ".2222222222.",
+        ".22R2..2R22.",
+        "1#1K1..1K1#1",
+        "111111111111" },
+      160.0, 32.0, 20, 35, NO_BOSS, ROW4 | ROW5, 9,
+      "LEVERS, GATES, SHADES... EVERYTHING AT ONCE!",
       { { PIP, "THE LAST GATE BEFORE THE TOP... I'M SCARED. BUT I'M RIGHT HERE WITH YOU." } },
       { { NARRATOR, "THE LAST GATE FALLS. A STAIRWAY OF SHADOW LEADS TO THE CROWN "
                     "OF THE SPIRE, WHERE THE STORM IS LOUDEST." },
@@ -244,40 +282,43 @@ const Level LEVEL_LIST[LEVELS] = {
         "............",
         "#.11111111.#",
         "..2.2..2.2..",
-        "............",
+        "...O....O...",
         "............",
         "............" },
-      145.0, 34.0, 20, 25, true,
+      145.0, 34.0, 24, 25, BOSS_MORVAX, ROW5, 9,
+      "HIT MORVAX! DODGE HIS BOLTS AND SHADES",
       { { NARRATOR, "THE FINAL QUEST. AT THE TOP OF THE SPIRE, WRAPPED IN A STORM OF "
                     "SHADOW, MORVAX HOLDS THE STAR SHARD." },
-        { MORVAX,   "SO, THE LITTLE WARDEN ARRIVES AT LAST. LET US SEE HOW YOUR LIGHT "
-                    "FARES AGAINST ME!" },
-        { PIP,      "HIT HIM WITH THE ORB! AND DODGE HIS SHADOW BOLTS - "
-                    "THEY FREEZE YOUR PADDLE!" } },
-      { { MORVAX,   "NO... THE LIGHT... IT BURNS... THIS CANNOT BE..." },
-        { NARRATOR, "THE STAR SHARD FALLS FREE. THE THREE SHARDS JOIN, AND THE PRISM "
-                    "HEART BLAZES ONCE MORE OVER ALL OF LUMINA." },
-        { PIP,      "WE DID IT! WE REALLY DID IT! WARDEN... YOU'RE THE BRIGHTEST "
-                    "LIGHT IN ALL OF LUMINA." } } }
+        { MORVAX,   "SO, THE LITTLE WARDEN ARRIVES AT LAST. I WAS THE WARDEN ONCE, "
+                    "CHILD. I KNOW HOW THIS STORY ENDS." },
+        { ELDER,    "MORVAX... MY OLD APPRENTICE. HE FEARED THE LIGHT WOULD FADE, SO HE "
+                    "TRIED TO HOARD IT ALL. STOP HIM, WARDEN!" },
+        { PIP,      "HIT HIM WITH THE ORB! HIS BOLTS FREEZE YOUR PADDLE - DODGE THEM!" } },
+      { { MORVAX,   "THE LIGHT... IT IS SO WARM... I ONLY WANTED IT TO NEVER FADE..." },
+        { NARRATOR, "THE SHADOW BREAKS. ALL THAT IS LEFT OF MORVAX IS A SMALL, TIRED "
+                    "SPARK. THE THREE SHARDS JOIN, AND THE PRISM HEART BLAZES ONCE MORE." },
+        { ELDER,    "EVEN HE CAN BE FORGIVEN. THE PRISM HEART HAS LIGHT ENOUGH FOR ALL OF US." },
+        { PIP,      "WE DID IT! WARDEN... YOU'RE THE BRIGHTEST LIGHT IN ALL OF LUMINA." } } }
 };
 
-// One line per level, said while you play (when half the wall is down)
+// One line per level, said while you play (when half the wall is down;
+// on the boss levels when the boss gets angry)
 const Page MID_LIST[LEVELS] = {
-    { PIP,    "LOOK! THE LIGHT IS SPILLING OUT OF THE BRICKS! KEEP GOING!" },
-    { PIP,    "ORANGE ONES CRACK FIRST, THEN BREAK. YOU'RE GETTING THE HANG OF IT!" },
-    { MORVAX, "BREAK ALL THE BRICKS YOU LIKE. I HAVE THOUSANDS MORE." },
-    { PIP,    "AIM FOR A BOMB AND WATCH THE FIREWORKS!" },
-    { ELDER,  "THE SUN SHARD STIRS. I CAN FEEL ITS WARMTH FROM HERE!" },
-    { PIP,    "BRRR... IT'S COLD DOWN HERE. HIT HARDER, IT'LL WARM US UP!" },
-    { PIP,    "TIMING IS EVERYTHING WITH GHOSTS. WAIT FOR THEM... NOW!" },
-    { MORVAX, "MY CRYSTALS WILL SHRED YOUR LITTLE ORB TO DUST." },
-    { PIP,    "I SEE MY REFLECTION IN EVERY MIRROR. SO MANY PIPS!" },
-    { ELDER,  "THE MOON SHARD IS SINGING LOUDER. YOU ARE CLOSE, WARDEN!" },
-    { PIP,    "THESE STAIRS NEVER END... BUT NEITHER DO WE!" },
-    { MORVAX, "THE STORM ANSWERS TO ME. YOUR LUCK WILL RUN OUT." },
-    { ELDER,  "EVEN IN THE DEEPEST DARK, ONE SPARK IS ENOUGH TO SEE BY." },
-    { PIP,    "THE GATE IS CRACKING! I CAN SEE THE TOP OF THE SPIRE!" },
-    { MORVAX, "YOU HURT ME?! NO ONE HURTS MORVAX! FEEL MY FURY!" }
+    { ELDER,   "WELL DONE! EVERY BRICK YOU BREAK LETS A LITTLE LIGHT BACK INTO THE WORLD." },
+    { PIP,     "DID YOU SEE THAT BOUNCE? DO IT AGAIN!" },
+    { MORVAX,  "BREAK ALL THE BRICKS YOU LIKE. I HAVE THOUSANDS MORE." },
+    { PIP,     "BOOM! OKAY, THAT WAS AMAZING." },
+    { SOLGRIM, "MY... HEAD... THE LIGHT... IT HURTS... AND IT HELPS..." },
+    { PIP,     "BRRR... IT'S COLD DOWN HERE. HIT HARDER, IT'LL WARM US UP!" },
+    { PIP,     "TIMING IS EVERYTHING WITH GHOSTS. WAIT FOR THEM... NOW!" },
+    { MORVAX,  "MY VAULT WILL HOLD. YOUR LITTLE FRIENDS STAY WITH ME." },
+    { PIP,     "I SEE MY REFLECTION IN EVERY MIRROR. SO MANY PIPS!" },
+    { GLACIA,  "THE SSSONG... I CAN HEAR IT AGAIN... KEEP SSSHINING..." },
+    { PIP,     "THESE STAIRS NEVER END... BUT NEITHER DO WE!" },
+    { MORVAX,  "THE STORM ANSWERS TO ME. YOUR LUCK WILL RUN OUT." },
+    { ELDER,   "EVEN IN THE DEEPEST DARK, ONE SPARK IS ENOUGH TO SEE BY." },
+    { PIP,     "THE GATE IS CRACKING! I CAN SEE THE TOP OF THE SPIRE!" },
+    { MORVAX,  "YOU HURT ME?! NO ONE HURTS MORVAX! SHADES, TO ME!" }
 };
 
 } // namespace
@@ -313,10 +354,21 @@ int chapterOf(int n)
 const char *speakerName(int s)
 {
     switch (s) {
-    case ELDER:  return "ELDER OWYN";
-    case PIP:    return "PIP";
-    case MORVAX: return "MORVAX";
-    default:     return "";
+    case ELDER:   return "ELDER OWYN";
+    case PIP:     return "PIP";
+    case MORVAX:  return "MORVAX";
+    case SOLGRIM: return "SOLGRIM";
+    case GLACIA:  return "GLACIA";
+    default:      return "";
+    }
+}
+
+const char *bossName(int kind)
+{
+    switch (kind) {
+    case BOSS_GOLEM: return "SOLGRIM";
+    case BOSS_WYRM:  return "GLACIA";
+    default:         return "MORVAX";
     }
 }
 

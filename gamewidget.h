@@ -54,6 +54,8 @@ private:
         MAX_POPUPS = 16,        // floating "+30" score numbers
         MAX_ZAPS = 6,           // lightning strikes of the ZAP power-up
         MAX_ROCKETS = 8,        // MISSILE power-up
+        MAX_SPARKS = 8,         // freed sparks falling to the paddle
+        MAX_SHADES = 5,         // Morvax's flying shades
         BALL_TRAIL = 4,         // fading dots behind every ball
         MAX_BUTTONS = 4,        // buttons on the pause / game-over screens
         MAX_SCORES = 10,        // size of the high-score table
@@ -72,7 +74,10 @@ private:
         PU_COUNT
     };
 
-    struct Brick    { bool alive; bool solid; bool heart; bool bomb; bool ghost; int hp; int maxHp; };
+    struct Brick    { bool alive; bool solid; bool heart; bool bomb; bool ghost;
+                      bool spark, bumper, lever, gate, regrow;   // story mechanics
+                      int hp; int maxHp;
+                      double t; };      // bumper / lever: flash, shadow brick: time until it grows back
     struct Ball     { bool active; bool stuck; double x, y, vx, vy; double stuckOffset;
                       double tx[BALL_TRAIL], ty[BALL_TRAIL]; };
     struct PowerUp  { bool active; double x, y; int type; };
@@ -83,10 +88,13 @@ private:
     struct Popup    { bool active; double x, y, life; int value; };
     struct Zap      { bool active; double x, y, life; };
     struct Rocket   { bool active; double x, y, vy; };
+    struct Spark    { bool active; double x, y, t; };
+    struct Shade    { bool active; double x, y, vx, baseY, t, life, dropTimer; };
     // what a button on the pause / game-over screens does
     enum Action { ACT_RESUME = 0, ACT_RESTART, ACT_MAP, ACT_MENU, ACT_SAVE };
     struct Boss {
         bool active, dying;
+        int kind;                   // Story::BossKind
         double x, y, vx;            // top-left corner and horizontal speed
         int hp, maxHp, phase;       // phase 0..2: he gets faster and angrier
         double hitFlash, attackTimer, dyingTimer;
@@ -102,6 +110,8 @@ private:
     Popup    popups[MAX_POPUPS];
     Zap      zaps[MAX_ZAPS];
     Rocket   rockets[MAX_ROCKETS];
+    Spark    sparks[MAX_SPARKS];
+    Shade    shades[MAX_SHADES];
     Boss     boss;
     ScoreEntry scores[MAX_SCORES];      // high-score table, best first
     int      scoreCount = 0;
@@ -166,6 +176,14 @@ private:
     double magnetTimer = 0.0;       // capsules drift to the paddle (curses are pushed away)
     double seekerTimer = 0.0;       // balls curve towards the nearest brick
     int    rocketsQueued = 0;       // MISSILE: rockets still to launch
+    int    sparksTotal = 0;         // spark cages in this level
+    int    sparksSaved = 0;
+    int    sparksLost = 0;
+    double gatesTimer = 0.0;        // > 0: the crystal gates are open
+    double shadeTimer = 0.0;        // time until the next shade appears
+    double moveTime = 0.0;          // drives the swaying brick rows (stops while paused)
+    double idleTimer = 0.0;         // time since a brick was last damaged
+    bool   guideShown = false;      // "Pip guides your orb" was announced
     double rocketDelay = 0.0;
     int    barrier = 0;             // barrier charges: each one saves a ball once
     double laserCooldown = 0.0;
@@ -307,6 +325,19 @@ private:
     void rocketBlast(double x, double y, int r, int c);
     void seekTarget(Ball &b, double dt);
     int  scorePoints(int pts) const;
+    bool brickBlocks(int r, int c, bool goingUp) const;
+    void bumperHit(int r, int c);
+    void updateBricks(double dt);
+    void updateRowMotion();
+    void spawnSpark(double x, double y);
+    void updateSparks(double dt);
+    void spawnShade();
+    void updateShades(double dt);
+    void killShade(int i, bool byBall);
+    int  hitShade(double x, double y, double rx, double ry) const;
+    unsigned levelMoveRows() const;
+    int  levelShadeEvery() const;
+    int  buddy() const;
     void launchBalls();
     void fireLasers();
     void spawnLaser(double x);
@@ -339,6 +370,7 @@ private:
     void drawBoss(QPainter &p);
     void drawDarkness(QPainter &p);
     void drawBark(QPainter &p);
+    void drawSparksAndShades(QPainter &p);
     void drawOverlayScreen(QPainter &p, const QString &title, const QColor &titleCol,
                            const QString &l1, const QString &l2, const QColor &l2Col);
     void drawStoryClear(QPainter &p);
