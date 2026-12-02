@@ -57,15 +57,15 @@ private:
         MAX_SPARKS = 8,         // freed sparks falling to the paddle
         MAX_SHADES = 5,         // Morvax's flying shades
         BALL_TRAIL = 4,         // fading dots behind every ball
-        MAX_BUTTONS = 4,        // buttons on the pause / game-over screens
+        MAX_BUTTONS = 5,        // buttons on the pause / game-over screens
         MAX_SCORES = 10,        // size of the high-score table
-        MENU_ITEMS = 6,
+        MENU_ITEMS = 7,
         TRAIL = 8               // length of the menu ball's trail
     };
 
     enum State { Menu, HowTo, Scores, EnterName, WorldMap, Scene, Ending,
                  Ready, Playing, Paused, LevelClear, GameOver, Won };
-    enum MenuItem { MI_STORY = 0, MI_ARCADE, MI_SCORES, MI_HOWTO, MI_SOUND, MI_QUIT };
+    enum MenuItem { MI_STORY = 0, MI_ARCADE, MI_SCORES, MI_HOWTO, MI_CONTROLS, MI_SOUND, MI_QUIT };
     enum PowerType {
         PU_WIDE = 0, PU_SLOW, PU_MULTI, PU_LASER, PU_STICKY,
         PU_FIRE, PU_BARRIER, PU_ZAP,                    // newer power-ups
@@ -91,7 +91,7 @@ private:
     struct Spark    { bool active; double x, y, t; };
     struct Shade    { bool active; double x, y, vx, baseY, t, life, dropTimer; };
     // what a button on the pause / game-over screens does
-    enum Action { ACT_RESUME = 0, ACT_RESTART, ACT_MAP, ACT_MENU, ACT_SAVE };
+    enum Action { ACT_RESUME = 0, ACT_RESTART, ACT_MAP, ACT_MENU, ACT_SAVE, ACT_CONTROLS };
     struct Boss {
         bool active, dying;
         int kind;                   // Story::BossKind
@@ -226,6 +226,14 @@ private:
     QAccelerometer *accel = nullptr;
     QGyroscope *gyro = nullptr;
     double tiltX = 0.0;             // smoothed sideways acceleration (m/s^2)
+
+    // Control setting (saved). false: phone TILT / desktop MOUSE (+ keys);
+    // true: phone TOUCH (drag anywhere, tap to launch) / desktop KEYS only
+    bool   altControls = false;
+    bool   touchActive = false;     // TOUCH mode: a finger is down in the game
+    bool   touchMoved = false;
+    double touchX0 = 0.0, touchPaddle0 = 0.0;
+    QElapsedTimer touchClock;
     double flickCooldown = 0.0;     // stops one twist from counting twice
 
     QImage frame;           // the small pixel canvas
@@ -292,6 +300,8 @@ private:
     void updateSafeArea();
     void keepScreenOn();
     void setSensorsActive(bool on);
+    void toggleControls();
+    QString controlsLabel() const;
     void onAppStateChanged(Qt::ApplicationState s);
     void mapTap(double lx, double ly);
     void bark(int speaker, const QString &text, double seconds = 3.5, bool force = false);

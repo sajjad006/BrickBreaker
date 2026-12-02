@@ -100,7 +100,7 @@ const int    ANDROID_KEEP_SCREEN_ON = 0x80;   // WindowManager.LayoutParams.FLAG
 // pause / game-over buttons (in the 240-pixel overlay layout)
 const int BTN_Y0   = 112;
 const int BTN_STEP = 20;
-const int BTN_W    = 124;
+const int BTN_W    = 136;
 const int BTN_H    = 15;
 // the pause button in the top right corner of the HUD
 const int PAUSE_BTN_X = 208 - 15;
@@ -524,7 +524,7 @@ void drawOverlay(QPainter &p, const QString &title, const QString &l1,
 // ---------------------------------------------------------------------------
 
 const int    MENU_Y0       = 98;                       // first menu item
-const int    MENU_STEP     = 15;
+const int    MENU_STEP     = 14;
 const int    DECOR_Y       = 64;                       // decorative bricks under the logo
 const int    DECOR_ROWS    = 3;
 const int    DECOR_BOTTOM  = DECOR_Y + DECOR_ROWS * BRICK_H;   // 88
@@ -1057,6 +1057,8 @@ GameWidget::GameWidget(QWidget *parent)
 
     loadScores();                       // the saved top-10 table (local storage)
     loadStoryProgress();                // stars and best scores of the story levels
+    altControls = QSettings().value("controls/alt", false).toBool();
+    touchClock.start();
     messageColor = QColor(255, 240, 150);
 
     mbx = 70.0; mby = 150.0; mvx = 52.0; mvy = -68.0; demoPadX = W / 2.0;
@@ -1083,6 +1085,9 @@ GameWidget::GameWidget(QWidget *parent)
     accel->setSkipDuplicates(false);
     gyro = new QGyroscope(this);
     gyro->setDataRate(int(SENSOR_RATE));
+    // a phone without an accelerometer starts in TOUCH mode
+    if (!QSettings().contains("controls/alt") && !accel->connectToBackend())
+        altControls = true;
     setSensorsActive(true);
 
     // tilt-only play means nobody touches the screen: keep it from going
@@ -1127,6 +1132,7 @@ void GameWidget::keepScreenOn()
 void GameWidget::setSensorsActive(bool on)
 {
 #ifdef Q_OS_ANDROID
+    if (altControls) on = false;                      // TOUCH mode: sensors stay off
     if (on) {
         if (accel) accel->start();
         if (gyro)  gyro->start();
@@ -1138,6 +1144,22 @@ void GameWidget::setSensorsActive(bool on)
 #else
     Q_UNUSED(on);
 #endif
+}
+
+// TILT <-> TOUCH on the phone, MOUSE <-> KEYS on the desktop (saved)
+void GameWidget::toggleControls()
+{
+    altControls = !altControls;
+    QSettings().setValue("controls/alt", altControls);
+    touchActive = false;
+    setSensorsActive(true);                           // starts / stops them as needed
+    sound.play(SoundManager::SFX_POWERUP);
+}
+
+QString GameWidget::controlsLabel() const
+{
+    if (TOUCH_UI) return altControls ? QString("CONTROLS: TOUCH") : QString("CONTROLS: TILT");
+    return altControls ? QString("CONTROLS: KEYS") : QString("CONTROLS: MOUSE");
 }
 
 void GameWidget::onAppStateChanged(Qt::ApplicationState s)
@@ -1540,15 +1562,17 @@ void GameWidget::enterOverlay(State s)
     state = s;
     overlaySel = 0;
     leftHeld = rightHeld = fireHeld = false;
+    touchActive = false;
 }
 
 int GameWidget::overlayButtons(int acts[], QString labels[]) const
 {
     int n = 0;
-    auto add = [&](int a, const char *t) { acts[n] = a; labels[n] = QString(t); ++n; };
+    auto add = [&](int a, const QString &t) { acts[n] = a; labels[n] = t; ++n; };
     if (state == Paused) {
         add(ACT_RESUME, "RESUME");
         add(ACT_RESTART, storyMode ? "RESTART LEVEL" : "RESTART");
+        add(ACT_CONTROLS, controlsLabel());           // switch TILT / TOUCH mid-game
         if (storyMode) add(ACT_MAP, "WORLD MAP");
         add(ACT_MENU, "MAIN MENU");
     } else if (state == GameOver || state == Won) {
@@ -1603,6 +1627,9 @@ void GameWidget::doOverlayAction(int act)
         break;
     case ACT_SAVE:
         beginNameEntry();
+        break;
+    case ACT_CONTROLS:                                // switch and stay paused
+        toggleControls();
         break;
     case ACT_MENU:
     default:
@@ -1793,6 +1820,7 @@ QString GameWidget::menuLabel(int item) const
     case MI_ARCADE: return QString("ARCADE");
     case MI_SCORES: return QString("HIGH SCORES");
     case MI_HOWTO:  return QString("HOW TO PLAY");
+    case MI_CONTROLS: return controlsLabel();
     case MI_SOUND:  return sound.isMuted() ? QString("SOUND: OFF") : QString("SOUND: ON");
     default:        return QString("QUIT");
     }
@@ -1823,6 +1851,9 @@ void GameWidget::activateMenu(int item)
         state = HowTo;
         sound.play(SoundManager::SFX_RESUME);
         break;
+    case MI_CONTROLS:
+        toggleControls();
+        break;
     case MI_SOUND:
         sound.toggleMuted();
         if (!sound.isMuted()) sound.play(SoundManager::SFX_START);
@@ -1838,7 +1869,7 @@ int GameWidget::menuItemAt(double lx, double ly) const
 {
     for (int i = 0; i < MENU_ITEMS; ++i) {
         const int y = MENU_Y0 + i * MENU_STEP;
-        if (ly >= y - 3 && ly < y + 13 && lx >= 36 && lx < W - 36)
+        if (ly >= y - 2 && ly < y + 12 && lx >= 36 && lx < W - 36)
             return i;
     }
     return -1;
@@ -3482,6 +3513,7 @@ void GameWidget::handleNameKey(QKeyEvent *e)
 void GameWidget::updateSensors(double dt)
 {
 #ifdef Q_OS_ANDROID
+    if (altControls) return;                          // TOUCH mode
     if (flickCooldown > 0.0) flickCooldown = std::fmax(0.0, flickCooldown - dt);
     if (accel && accel->reading())                    // low-pass filter against hand shake
         tiltX = TILT_SMOOTH * tiltX + (1.0 - TILT_SMOOTH) * accel->reading()->x();
@@ -3760,7 +3792,20 @@ void GameWidget::mouseMoveEvent(QMouseEvent *e)
         }
         return;
     }
-    if ((state == Ready || state == Playing) && freezeTimer <= 0.0) {
+    if (state != Ready && state != Playing) return;
+    if (TOUCH_UI && altControls) {
+        // TOUCH: the paddle moves with the finger (relative), so the finger
+        // can stay anywhere - it never covers the ball
+        if (!touchActive) return;
+        double dx = lx - touchX0;
+        if (std::fabs(dx) > 3.0) touchMoved = true;
+        if (!touchMoved || freezeTimer > 0.0) return;
+        if (reverseTimer > 0.0) dx = -dx;             // curse: mirrored
+        paddleX = clampd(touchPaddle0 + dx * 1.3, LEFT + paddleW / 2.0, RIGHT - paddleW / 2.0);
+        return;
+    }
+    if (!TOUCH_UI && altControls) return;             // desktop KEYS: the mouse does not steer
+    if (freezeTimer <= 0.0) {
         const double x = reverseTimer > 0.0 ? W - lx : lx;   // curse: mirrored
         paddleX = clampd(x, LEFT + paddleW / 2.0, RIGHT - paddleW / 2.0);
     }
@@ -3811,11 +3856,29 @@ void GameWidget::mousePressEvent(QMouseEvent *e)
         togglePause();
         return;
     }
+    if (TOUCH_UI && altControls && (state == Ready || state == Playing)) {
+        // TOUCH: a drag moves the paddle, a quick tap launches (on release);
+        // holding a finger down keeps the lasers firing
+        touchActive = true;
+        touchMoved = false;
+        touchX0 = toLogicalX(mouseXOf(e));
+        touchPaddle0 = paddleX;
+        touchClock.restart();
+        fireHeld = true;
+        return;
+    }
     primaryAction();
 }
 
 void GameWidget::mouseReleaseEvent(QMouseEvent *e)
 {
+    if (touchActive) {
+        touchActive = false;
+        fireHeld = false;
+        if (!touchMoved && touchClock.elapsed() < 350 && (state == Ready || state == Playing))
+            primaryAction();                          // a tap: launch / release / fire
+        return;
+    }
     if (state == WorldMap && pressActive) {
         pressActive = false;
         if (!dragging) {
@@ -3869,6 +3932,7 @@ void GameWidget::mapTap(double lx, double ly)
 void GameWidget::focusOutEvent(QFocusEvent *e)
 {
     leftHeld = rightHeld = fireHeld = false;
+    touchActive = false;
     if (state == Playing) enterOverlay(Paused);
     QWidget::focusOutEvent(e);
 }
@@ -4224,7 +4288,9 @@ void GameWidget::renderFrame()
         drawTextCentered(p, QString("LEVEL ") + QString::number(level), 150, 3, QColor(255, 255, 255));
         if (storyMode)
             drawTextCentered(p, Story::level(level).name, 170, 1, chapterColor(Story::chapterOf(level)));
-        drawTextCentered(p, TOUCH_UI ? "TWIST THE PHONE OR TAP TO LAUNCH" : "PRESS SPACE OR CLICK TO LAUNCH", 182, 1, QColor(200, 210, 230));
+        drawTextCentered(p, TOUCH_UI ? (altControls ? "DRAG TO MOVE, TAP TO LAUNCH" : "TWIST THE PHONE OR TAP TO LAUNCH")
+                                     : (altControls ? "ARROWS TO MOVE, SPACE TO LAUNCH" : "PRESS SPACE OR CLICK TO LAUNCH"),
+                         182, 1, QColor(200, 210, 230));
         drawTextCentered(p, TOUCH_UI ? "II (TOP RIGHT): PAUSE AND MENU" : "ESC OR P: PAUSE AND MENU", 194, 1, QColor(120, 130, 170));
         if (storyMode && Story::level(level).tip)     // what is new in this level
             drawTextCentered(p, Story::level(level).tip, 128, 1,
@@ -4478,8 +4544,9 @@ void GameWidget::drawMenu(QPainter &p)
         drawTextCentered(p, menuLabel(i), y, 2, sel ? QColor(255, 220, 90) : QColor(185, 195, 230));
     }
 
-    drawTextCentered(p, TOUCH_UI ? "TAP AN OPTION" : "UP/DOWN + ENTER OR CLICK", 198, 1, QColor(120, 130, 170));
-    drawTextCentered(p, TOUCH_UI ? "TILT TO MOVE, TWIST TO LAUNCH" : "M: SOUND ON/OFF", 210, 1, QColor(120, 130, 170));
+    drawTextCentered(p, TOUCH_UI ? "TAP AN OPTION" : "UP/DOWN + ENTER OR CLICK", 201, 1, QColor(120, 130, 170));
+    drawTextCentered(p, TOUCH_UI ? (altControls ? "DRAG ANYWHERE TO MOVE, TAP TO LAUNCH" : "TILT TO MOVE, TWIST TO LAUNCH")
+                                 : "M: SOUND ON/OFF", 212, 1, QColor(120, 130, 170));
 }
 
 void GameWidget::drawScoresScreen(QPainter &p)
@@ -4540,8 +4607,10 @@ void GameWidget::drawHowToScreen(QPainter &p)
     drawText(p, QString::number(howToPage + 1) + "/3", RIGHT - 16, 30, 1, QColor(120, 130, 170));
 
     if (howToPage == 0) {
-        drawTextCentered(p, TOUCH_UI ? "MOVE: TILT THE PHONE OR DRAG" : "MOVE: MOUSE OR ARROWS OR A/D", 44, 1, txt);
-        drawTextCentered(p, TOUCH_UI ? "TWIST PHONE: LAUNCH / FIRE LASERS" : "SPACE: LAUNCH BALL / FIRE LASERS", 55, 1, txt);
+        drawTextCentered(p, TOUCH_UI ? (altControls ? "MOVE: DRAG A FINGER ANYWHERE" : "MOVE: TILT THE PHONE")
+                                     : (altControls ? "MOVE: ARROWS OR A/D" : "MOVE: MOUSE OR ARROWS OR A/D"), 44, 1, txt);
+        drawTextCentered(p, TOUCH_UI ? (altControls ? "TAP: LAUNCH / HOLD: FIRE LASERS" : "TWIST OR TAP: LAUNCH / FIRE LASERS")
+                                     : "SPACE: LAUNCH BALL / FIRE LASERS", 55, 1, txt);
         drawTextCentered(p, TOUCH_UI ? "II BUTTON OR BACK: PAUSE MENU" : "P: PAUSE MENU  R: RESTART  M: MUTE", 66, 1, txt);
         drawTextCentered(p, "BREAK ALL BRICKS TO CLEAR A LEVEL", 82, 1, QColor(255, 255, 255));
 
